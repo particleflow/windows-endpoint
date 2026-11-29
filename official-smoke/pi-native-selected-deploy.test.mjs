@@ -16,16 +16,31 @@ const piPackage=process.env.PI_NATIVE_FIXTURE_PACKAGE
 test('actual deploy CLI selects the guarded host and loads native discovery inside the original-config official Pi JSON child',{skip:!piPackage,timeout:30000},async t=>{
   assert.equal(JSON.parse(await fs.readFile(path.join(piPackage,'package.json'),'utf8')).version,'1.4.0')
   let gets=0,inference=0,held=0,cancelled=0
-  const responses=new Set(),server=http.createServer((req,res)=>{
+  const server=http.createServer((req,res)=>{
     if(req.method!=='GET'||req.url!=='/v1/models'){inference++;res.writeHead(400).end();return}
     gets++
     if(req.headers.authorization!=='Bearer synthetic-selected-deploy'){res.writeHead(401).end();return}
-    if(gets>1){held++;responses.add(res);res.on('close',()=>{responses.delete(res);if(!res.writableEnded)cancelled++});return}
-    res.setHeader('content-type','application/json');res.end(JSON.stringify({data:[{id:'upstream-added',context_window:8192,max_output_tokens:1024,reasoning:true,modalities:{input:['text']}}]}))
+    if(gets>1){held++;res.on('close',()=>{if(!res.writableEnded)cancelled++});return}
+    res.setHeader('content-type','application/json')
+    res.end(JSON.stringify({data:[
+      {id:'upstream-added',context_window:8192,max_output_tokens:1024,reasoning:true,modalities:{input:['text']}},
+      {id:'selected',context_window:8192,max_output_tokens:4096,reasoning:true,modalities:{input:['text']}},
+    ]}))
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  t.after(async()=>{for(const r of responses)r.destroy();server.closeAllConnections();await new Promise(resolve=>server.close(resolve))})
   let paths
+  const children=[]
+  t.after(async()=>{
+    try {
+      if(children.some(p=>p.child.exitCode===null && p.child.signalCode===null)) await fs.writeFile(paths.release,'fixture teardown')
+      for(const p of children){
+        if(p.child.exitCode===null && p.child.signalCode===null && !p.child.stdin.writableEnded) p.child.stdin.end('{"action":"stop"}\n')
+        await p.done
+      }
+    } finally {
+      await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
+    }
+  })
   const f=await nativeCatalogInstall(t,{piPackage,configurePackage:async({pkg,f:original})=>{
     paths={audit:path.join(original.base,'same-pi-audit.json'),release:path.join(original.base,'finish-pi'),binding:path.join(original.base,'forwarded-binding.json'),piOutput:path.join(original.base,'pi-output.jsonl'),piError:path.join(original.base,'pi-stderr.txt'),sessions:path.join(original.base,'pi-sessions')}
     // Test-only replacement of the external Herdr start boundary. The endpoint
@@ -37,7 +52,7 @@ test('actual deploy CLI selects the guarded host and loads native discovery insi
 const p=${JSON.stringify(paths)};
 export async function fixtureRuntime({config,piNativeCatalog}){
 let child,done,out='',err='';
-return {snapshot:()=>null,tick:async()=>{},start:async()=>{
+return {snapshot:()=>({phase:'running',attention:null,cleanupAttention:null,journal:'unverified',restartsInWindow:0}),tick:async()=>{},start:async()=>{
 try { await fs.writeFile(p.binding,JSON.stringify({config,piNativeCatalog}),{flag:'wx'}) } catch(error) { if(error.code==='EEXIST')return; throw error }
 const env={HOME:${JSON.stringify(original.base)},PATH:process.env.PATH,PI_CODING_AGENT_DIR:config.piConfigDir};
 for(const k of ['SystemRoot','WINDIR','COMSPEC','TEMP','TMP','APPDATA','LOCALAPPDATA'])if(process.env[k])env[k]=process.env[k];
@@ -57,12 +72,8 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   const originalAcls=new Map()
   if(process.platform==='win32')for(const name of ['settings.json','models.json','auth.json'])originalAcls.set(name,await readCatalogFixtureAcl(path.join(f.config.piConfigDir,name)))
   const settingsStamp=await fs.stat(path.join(f.config.piConfigDir,'settings.json'),{bigint:true})
-  const endpoint=fileURLToPath(new URL('../endpoint.mjs',import.meta.url)),children=[]
+  const endpoint=fileURLToPath(new URL('../endpoint.mjs',import.meta.url))
   function cli(args){const child=spawn(process.execPath,[endpoint,'deploy',...args],{stdio:['pipe','pipe','pipe']});let out='',err='';child.stdout.on('data',v=>{out+=v});child.stderr.on('data',v=>{err+=v});const done=new Promise(resolve=>child.once('close',code=>resolve(code)));const p={child,done,out:()=>out,err:()=>err};children.push(p);return p}
-  t.after(async()=>{
-    await fs.writeFile(paths.release,'fixture teardown').catch(()=>{})
-    for(const p of children)if(p.child.exitCode===null){p.child.stdin.end('{"action":"stop"}\n');await p.done}
-  })
   async function waitFor(read,predicate){const end=Date.now()+12000;while(Date.now()<end){const v=await read();if(predicate(v))return v;await delay(30)}throw Error('selected deploy fixture deadline')}
   const preparation=cli(['prepare-pi-catalog','--root',f.root,'--request-id',randomUUID(),'--provider','approved','--interval-ms','1000'])
   preparation.child.stdin.end();assert.equal(await preparation.done,0,preparation.err());assert.equal(JSON.parse(preparation.out()).state,'prepared_native_catalog')
@@ -74,6 +85,7 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   assert.equal(forwarded.piNativeCatalog.providerId,'approved');assert.equal(observed.provider,'approved');assert.equal(observed.model,'selected')
   assert.ok(observed.models.some(m=>m.id==='upstream-added'));assert.equal(observed.models.find(m=>m.id==='selected').maxTokens,333)
   assert.equal(observed.models.find(m=>m.id==='selected').reasoning,false)
+  assert.deepEqual(observed.models.map(m=>m.id).sort(),['selected','upstream-added'])
   await waitFor(async()=>held,v=>v===1)
   running.child.stdin.end('{"action":"stop"}\n');assert.equal(await running.done,0,running.err())
   await waitFor(async()=>cancelled,v=>v===1)

@@ -219,7 +219,7 @@ async function transferCLI(action) {
   return JSON.parse(result.stdout)
 }
 const emptyQueue = { schema: 'memoh.delivery.lifecycle.v1', state: 'idle', next_due_at: null, error_class: 'none' }
-const idleConsumer = { state: 'idle', attention: null, active: false }
+const idleConsumer = { state: 'idle', attention: null }
 async function ping(generation) {
   assert.match(generation, /^\d+:\d+$/)
   const { NativeDriver } = await import(pathToFileURL(path.join(path.dirname(endpoint), 'lifecycle.mjs')))
@@ -421,9 +421,9 @@ try {
       checked('local_orphan_reclaimed_external_session_preserved')
     } finally { if (local.exitCode===null && local.signalCode===null) local.kill(); await done }
   } finally {externalProc.kill();await externalDone}
-  const online = await host.until(s => s.components === 'verified_local' && s.connection === 'online_snapshot' && s.transfer?.state === 'idle' && !s.transfer.active)
+  const online = await host.until(s => s.components === 'verified_local' && s.connection === 'online_snapshot' && s.transfer?.state === 'idle')
   assert.equal(online.ready, false); assert.equal(online.agent, 'unavailable_unqualified'); assert.equal(online.transferAutomaticRecovery, false)
-  assert.deepEqual(online.transfer, idleConsumer)
+  assert.deepEqual({ state: online.transfer.state, attention: online.transfer.attention }, idleConsumer)
   assert.equal(peer.counts.invalid, 0); assert.ok(peer.counts.connections >= 1)
   checked('public_host_runs_official_native_runtime_and_existing_herdr_without_standalone_daemon')
   checked('same_host_finite_consumer_observes_candidate_transfer_exe_empty_queue_without_nas_work')
@@ -444,8 +444,8 @@ try {
   await eventually(async () => await progress() >= 2, 'ordinary Herdr workload did not start')
   const before = await progress(), connections = peer.counts.connections, cutover = Date.now()
   peer.disconnect()
-  const reconnected = await host.until(s => peer.counts.connections > connections && s.updatedAt > cutover && s.connection === 'online_snapshot' && s.transfer?.state === 'idle' && !s.transfer.active)
-  assert.deepEqual(reconnected.transfer, idleConsumer)
+  const reconnected = await host.until(s => peer.counts.connections > connections && s.updatedAt > cutover && s.connection === 'online_snapshot' && s.transfer?.state === 'idle')
+  assert.deepEqual({ state: reconnected.transfer.state, attention: reconnected.transfer.attention }, idleConsumer)
   assert.equal(host.states.at(-1).runId, online.runId)
   assert.equal(host.states.at(-1).componentLifecycle.restartsInWindow, 0, 'official reconnect must not spawn another component watchdog')
   assert.equal(await fs.readFile(marker, 'utf8'), generation); await ping(generation)

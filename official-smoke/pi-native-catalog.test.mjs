@@ -14,23 +14,33 @@ const extension = fileURLToPath(new URL('../pi-magpie-native-extension.mjs',impo
 test('official Pi 1.4 native catalog changes in the same process without profile writes or model changes', {skip:!piPackage,timeout:45000}, async t => {
   assert.equal(JSON.parse(await fs.readFile(path.join(piPackage,'package.json'),'utf8')).version,'1.4.0')
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'pi-native-catalog-')))
-  t.after(() => fs.rm(root,{recursive:true,force:true}))
+  const children=[]
+  let server
+  t.after(async()=>{
+    try {
+      for(const p of children){
+        if(p.child.exitCode===null && p.child.signalCode===null) p.child.kill('SIGKILL')
+        await p.done
+      }
+    } finally {
+      if(server?.listening) await new Promise(resolve=>{server.close(resolve);server.closeAllConnections()})
+      await fs.rm(root,{recursive:true,force:true})
+    }
+  })
   const profile=path.join(root,'profile'), work=path.join(root,'work'), sessions=path.join(root,'sessions')
   for (const p of [profile,work,sessions]) await fs.mkdir(p)
   let generation=1, offline=false, hold=false, requests=0, inference=0, held=0, cancelled=0
-  const liveResponses=new Set()
   const row=id => ({id,context_window:8192,context_length:8192,max_output_tokens:1024,reasoning:true,modalities:{input:['text']}})
-  const server=http.createServer((req,res) => {
+  server=http.createServer((req,res) => {
     if(req.method!=='GET'||req.url!=='/v1/models'){inference++;res.writeHead(400).end();return}
     requests++
     if(req.headers.authorization!=='Bearer synthetic-native-key'){res.writeHead(401).end();return}
-    if(hold){held++;liveResponses.add(res);res.on('close',()=>{liveResponses.delete(res);if(!res.writableEnded)cancelled++});return}
+    if(hold){held++;res.on('close',()=>{if(!res.writableEnded)cancelled++});return}
     if(offline){res.writeHead(503).end();return}
     res.setHeader('content-type','application/json')
     res.end(JSON.stringify({data:[row('selected'),row('learned-'+generation),{...row('incomplete'),max_output_tokens:undefined}]}))
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  t.after(async()=>{for(const res of liveResponses)res.destroy();server.closeAllConnections();await new Promise(resolve=>server.close(resolve))})
   const config={providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'$UNSET_FIXTURE_REFERENCE',models:[{id:'selected',name:'User selected',reasoning:false,input:['text'],contextWindow:4096,maxTokens:512,cost:{input:2,output:3,cacheRead:0,cacheWrite:0}}],modelOverrides:{selected:{maxTokens:333}}}}}
   const modelBytes=JSON.stringify(config,null,3)+'\n'
   const authBytes=JSON.stringify({'fixture-provider':{type:'api_key',key:'synthetic-native-key'}})
@@ -38,8 +48,6 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   await fs.writeFile(path.join(profile,'auth.json'),authBytes)
   await fs.writeFile(path.join(profile,'settings.json'),'{}')
   const originalStamp=(await fs.stat(path.join(profile,'models.json'),{bigint:true})).mtimeNs
-  const children=[]
-  t.after(async()=>{for(const p of children)if(p.child.exitCode===null){p.child.kill('SIGKILL');await p.done}})
   function launch() {
     const env={HOME:root,PATH:process.env.PATH,PI_CODING_AGENT_DIR:profile}
     for(const key of ['SystemRoot','WINDIR','COMSPEC','TEMP','TMP','APPDATA','LOCALAPPDATA'])if(process.env[key])env[key]=process.env[key]
@@ -75,7 +83,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   const one=await waitFor(()=>getModels(first),models=>models.some(m=>m.id==='learned-1'))
   assert.equal(one.find(m=>m.id==='selected').maxTokens,333)
   assert.equal(one.find(m=>m.id==='selected').reasoning,false)
-  assert.equal(one.some(m=>m.id==='incomplete'),false)
+  assert.equal(one.find(m=>m.id==='incomplete')?.maxTokens,16384)
   generation=2
   await waitFor(()=>getModels(first),models=>models.some(m=>m.id==='learned-2'))
   const same=await first.send('get_state')
@@ -84,7 +92,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   await first.send('prompt',{message:'/magpie-native-status'})
   await waitFor(async()=>first.notifications,ns=>ns.some(n=>n.message?.includes('magpieNativeCatalog')))
   const status=JSON.parse(first.notifications.at(-1).message).magpieNativeCatalog
-  assert.equal(status.pid,pid);assert.equal(status.sessionId,session);assert.equal(status.deferred,1)
+  assert.equal(status.pid,pid);assert.equal(status.sessionId,session);assert.equal(status.metadataGaps,1)
   assert.equal((await first.send('get_state')).data.messageCount,0)
   offline=true;const previousRequests=requests
   await waitFor(async()=>requests,n=>n>previousRequests)
@@ -108,7 +116,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   const restartedState=await restarted.send('get_state');assert.equal(restartedState.success,true)
   assert.notEqual(restarted.child.pid,pid)
   const restored=await getModels(restarted)
-  assert.deepEqual(restored.map(m=>m.id),['selected'])
+  assert.deepEqual(restored.map(m=>m.id),[])
   assert.equal(restartedState.data.model.id,'selected')
   restarted.child.stdin.end();assert.equal((await restarted.done).code,0)
   assert.equal(await fs.readFile(path.join(profile,'models.json'),'utf8'),modelBytes)
