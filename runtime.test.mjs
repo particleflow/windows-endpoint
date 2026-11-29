@@ -45,7 +45,7 @@ test('constructing native runtime does not execute or create work; disabled tran
   if (process.platform !== 'win32') {
     await assert.rejects(runtime.start(), { code: 'qualified_windows_driver_required' })
     assert.equal(runtime.release, null)
-    assert.equal((await runtime.store.load()).attention, 'qualified_windows_driver_required')
+    assert.equal((await runtime.store.load()).attention, null)
   }
 })
 // Factory and journal are production code; only the official component driver

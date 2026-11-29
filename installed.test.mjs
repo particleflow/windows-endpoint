@@ -281,6 +281,13 @@ test('N1 a Pi installation tree edit leaves the same host running across health 
   const host = new ForegroundHost({ root, createTestRuntime: async ({ stateDirectory }) => {
     const runtime = await createExplicitRuntime({ config: f.config, stateDirectory, request: { schema: 2, mode: 'existing-installations', transfer: 'disabled' } })
     const driver = runtime.driver, children = new Set()
+    if (process.platform !== 'win32') {
+      // The native gate requires Windows. Qualify the inert fixture with its own probe on other platforms.
+      driver.validate = async () => {
+        const { versions } = await inspectInstalled(f.config, f.run, { inspectHistoryOnly: true })
+        driver.herdrVersion = versions.herdr
+      }
+    }
     driver.pingHerdr = async () => { probes++; return { running: children.has('herdr'), version: f.versions.herdr, endpoint_compatible: true } }
     driver.alive = component => children.has(component)
     driver.start = async component => { children.add(component) }
