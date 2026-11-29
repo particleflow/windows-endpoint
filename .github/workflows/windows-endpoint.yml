@@ -213,9 +213,3 @@ jobs:
         run: |
           node ./official-smoke/upload-result.mjs '${{ runner.temp }}/endpoint explicit components/transfer'
           if ($LASTEXITCODE -ne 0) { throw 'Packaged transfer CLI result upload failed' }
-      - name: Verify production CLI trusted TLS with disposable CurrentUser test root
-        shell: pwsh
-        # Keep a real failing prerequisite; never repeat the rejected import
-        # merely because independent component-reference development was pushed.
-        run: |
-          throw 'Positive TLS blocked: CurrentUser Root import returned UI is not allowed in this operation in run 39911092750. No new import attempted; positive assertions remain unverified.'

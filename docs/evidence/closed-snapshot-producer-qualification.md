@@ -23,6 +23,58 @@ were not executed there. This is neither an onsite certificate diagnosis nor
 a safety-approval rejection. No TLS/verification/trust setting is changed and
 no untrusted dependency mirror is substituted.
 
+The required producer pin `15f40f94b5e369be1fe63c355205cc3ff3c943c4` now has
+an exact-source Windows CI record. Run
+[46261326471](https://github.com/particleflow/windows-endpoint/actions/runs/46261326471)
+(2026-11-29, 12:15:36Z to 12:27:20Z) built branch `package/endpoint-20261129`
+at tree-only source commit `6d5f904b110ef35a3c8a623c20f2e7e69b4545ec`, whose
+tree equals local `bf3b4e9b01596215ed7d5bd631bed5668e2b1e1c`, with runtime
+source `9601ac062a3b65477db8db76bcaa521265ba7ee2`. The Linux unit, Windows unit
+and official-dependency jobs passed. The explicit-host job passed steps 1-18:
+the real-component host smoke (`Exercise packaged native Runtime and
+independent owned Herdr across reconnect`), the producer native fixtures, the
+Pi payload, the production-EXE explicit v2 route (`Verify production EXE
+explicit v2 route and same-task restart after lost replies`), candidate
+retention (`Retain verified portable candidate for review only`) and a real
+upload through the packaged transfer CLI (`Register and upload a nested result
+to the fixture NAS with the packaged transfer CLI`: one create, complete,
+commit and query each, zero failures). Step 19 of that run (`Verify production
+CLI trusted TLS with disposable CurrentUser test root`) was an unconditional
+throw and verified nothing, so the positive trusted-TLS assertion is not
+verified; that step has since been removed from the workflow. These results qualify
+the exact-source build, producer fixtures, package smoke and fixture-NAS upload
+for this pin; they are not positive system-trust TLS evidence and not real
+PC/NAS acceptance.
+
+The candidate artifact
+`windows-endpoint-review-6d5f904b110ef35a3c8a623c20f2e7e69b4545ec` contains
+archive `windows-endpoint-review-6d5f904b110e-win32-x64.zip` (23,489,874
+bytes, 112 entries, SHA-256
+`385a393e6866015099161270f9ffd6659e0bf887a46d6d6afd0f31a5f7211c9e`),
+`candidate.json` SHA-256
+`134afcc3f3c3d84c67a3c70e3f4025b948b0c186c1a48d6c36efa9da33065b61`,
+`transfer/transferqueue.exe` SHA-256
+`8d4bd1f444f3513a1b4c83570b4c5af91e212c09ad539adf3b94f907e8b0b9de` and
+`transfer/SHA256SUMS.json` SHA-256
+`798e4d6452b2d9ae2115eab0cde98d64ae6ae8347a8308570b47692f261fc45e`. The
+archive and manifest hashes, byte count and entry count were recomputed and
+matched after retrieval; all eight package-smoke checks passed
+(`package-smoke.json`).
+
+Ten earlier runs on the same branch and pin preceded it: `46242895548`,
+`46245137363`, `46247334707`, `46250771721`, `46251846896`, `46253258456`,
+`46255769114`, `46257146882`, `46258450245` and `46259888881`. Each reached
+further than the previous one, and every change was in tests and smoke checks,
+not product code. Their causes fall into three classes: packaging-host-only
+tests and smoke checks still asserted behavior from before the 2026-11-28
+endpoint zeroing; smoke checks depended on the server repository module
+`internal/computertarget/pi_result.cjs`, deleted on 2026-11-29 (commit
+`dfe6a6e8a`); and objects the smoke checks created themselves failed the upload
+program's checks on the packaging host (private files written directly by Node,
+a configuration directory under the system temp folder). The reason the upload
+program cannot open a configuration directory under the system temp folder on
+the packaging host was not found; it affects only the smoke placement.
+
 The existing Windows source-build workflow now selects the exact producer pin
 and its unchanged seven-payload build script. Candidate inventory requires the
 same source SHA, architecture and hashes and rejects changed or extra files.
@@ -54,8 +106,9 @@ production-EXE system-trust TLS or real PC/NAS acceptance. CI40591695300 built
 against the previous producer pin `3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e`;
 its build and fixture results, including its historical vector and case counts,
 do not qualify `25c577ef45385b83ad3b6705d1032ef52a482fb8`. An exact-source
-Windows CI build and producer fixtures for the current pin have not run yet and
-remain pending.
+Windows CI build and producer fixtures for the then-current pin had not run at
+that time and remained pending; the run recorded above supplies that record for
+`15f40f94b5e369be1fe63c355205cc3ff3c943c4`.
 
 That complete endpoint run remained failed: four obsolete file-writer positive
 cases, a Windows mixed-separator fixture package reference, and the retained

@@ -15,6 +15,20 @@ The prior already-built candidate remains recorded separately, from source
 [40834351440](https://github.com/particleflow/windows-endpoint/actions/runs/40834351440),
 artifact `12879724489`. No rebuild is needed for this tool.
 
+Run
+[46261326471](https://github.com/particleflow/windows-endpoint/actions/runs/46261326471)
+produced the exact-head candidate for this pin: artifact
+`windows-endpoint-review-6d5f904b110ef35a3c8a623c20f2e7e69b4545ec`, archive
+`windows-endpoint-review-6d5f904b110e-win32-x64.zip` (23,489,874 bytes, 112
+entries, SHA-256
+`385a393e6866015099161270f9ffd6659e0bf887a46d6d6afd0f31a5f7211c9e`) with
+`candidate.json` SHA-256
+`134afcc3f3c3d84c67a3c70e3f4025b948b0c186c1a48d6c36efa9da33065b61`. Its
+packaged `transfer/transferqueue.exe` is
+`8d4bd1f444f3513a1b4c83570b4c5af91e212c09ad539adf3b94f907e8b0b9de`; the
+archive and manifest hashes, byte count and entry count were recomputed and
+matched after retrieval.
+
 | Member | SHA256 from the existing extraction evidence |
 | --- | --- |
 | `windows-endpoint-review-890131d277e8-win32-x64.zip` | `7fcfa3ca570a30d4aff0aa7ba8551adea77737f68654f19c60c5f6c64727b51f` |
@@ -30,8 +44,13 @@ cancellation cause remains unknown; passing tests do not identify its actor.
 The packaging workflow uses the packaged transfer CLI to register a result
 with a nested source reference and upload it to the repository's fixture NAS
 over HTTP. The fixture verifies commit and reconciliation after a lost commit
-reply. Positive HTTPS acceptance remains unresolved, and its workflow step
-still fails explicitly.
+reply. In run
+[46261326471](https://github.com/particleflow/windows-endpoint/actions/runs/46261326471)
+the `Register and upload a nested result to the fixture NAS with the packaged
+transfer CLI` step passed: it created, completed, committed and queried one
+upload each through the packaged candidate's `transfer/transferqueue.exe`,
+with zero failures. Positive HTTPS acceptance remains unresolved; the workflow
+step that stood for it was an unconditional throw and has been removed.
 
 The d25 source and its b2 candidate remain historical evidence for receipt
 export. The current pin retains those CLI/receipt/recovery sources and the
