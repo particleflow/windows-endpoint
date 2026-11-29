@@ -88,22 +88,44 @@ function summarizeStderr(stderr) {
   return counts
 }
 
+function summarizeProducerStdout(stdout) {
+  const fields = {}
+  let decision
+  try { decision = JSON.parse(stdout) }
+  catch { return fields }
+  for (const key of ['state', 'error_class', 'phase', 'error_code', 'code']) {
+    const value = decision?.[key]
+    if (typeof value === 'string' && /^[a-z_]{0,64}$/.test(value)) fields[key] = value
+  }
+  return fields
+}
+
 class SmokeFailure extends Error {
-  constructor(code, { status, stderr = '' } = {}) {
+  constructor(code, { status, stderr = '', stdout, stdoutBytes } = {}) {
     super(code)
     this.code = code
     this.details = { stderr: summarizeStderr(stderr) }
     if (Number.isInteger(status)) this.details.exitCode = status
+    if (Number.isInteger(status) && status !== 0 && stdoutBytes !== undefined) {
+      this.details.stdout = summarizeProducerStdout(stdout)
+      this.details.stdout_bytes = stdoutBytes
+    }
   }
 }
 
-function runFile(exe, args, env, input, stage) {
+function runFile(exe, args, env, input, stage, producer = false) {
   return new Promise((resolve, reject) => {
     let stdinFailed = false
     const child = execFile(exe, args, {
       env, shell: false, windowsHide: true, timeout: 15000, maxBuffer: 64 * 1024,
+      encoding: producer ? 'buffer' : 'utf8',
     }, (error, stdout, stderr) => {
-      const result = { status: error ? error.code : 0, stdout, stderr }
+      const result = {
+        status: error ? error.code : 0,
+        stdout: stdout.toString(),
+        stderr: stderr.toString(),
+        stdoutBytes: producer ? stdout.length : undefined,
+      }
       if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') reject(new SmokeFailure(`${stage}_output_limit`, result))
       else if (error?.killed) reject(new SmokeFailure(`${stage}_timeout`, result))
       else if (error?.signal) reject(new SmokeFailure(`${stage}_signaled`, result))
@@ -185,7 +207,7 @@ async function smoke(args) {
       HERDR_PLUGIN_CONFIG_DIR: config,
       HERDR_PLUGIN_STATE_DIR: state,
     }
-    const run = (action, input) => runFile(exe, ['-action', action], env, input, `producer_${action.replaceAll('-', '_')}`)
+    const run = (action, input) => runFile(exe, ['-action', action], env, input, `producer_${action.replaceAll('-', '_')}`, true)
     const input = JSON.stringify(record)
 
     const register = async stage => {
@@ -214,14 +236,14 @@ async function smoke(args) {
       const result = await run('advance-results')
       const { status, stdout } = result
       code = 'advance_fixture_request_invalid'
+      if (status !== 0 && stats.failures !== 0) throw new SmokeFailure(code, result)
       assert.equal(stats.failures, 0)
       if (status !== 0) {
         // The fixture intentionally withholds the commit reply. The producer
         // can report a transient failure while it waits to resolve that commit.
         if (status !== 1) throw new SmokeFailure('advance_exit_failed', result)
         code = 'advance_commit_state_invalid'
-        assert.equal(stats.commits, 1)
-        assert.equal(stats.resolves, 0)
+        if (stats.commits !== 1 || stats.resolves !== 0) throw new SmokeFailure(code, result)
         try {
           const decision = JSON.parse(stdout)
           assert.equal(decision.state, 'waiting')
