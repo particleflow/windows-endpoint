@@ -84,7 +84,7 @@ implementing or copying it in this branch:
   configuration identity/revision agreement; compact counts with no source paths,
   credentials, payloads or full logs. It must not alter due times or retry budget.
 - Stable classes for retryable transport/host-busy versus authentication,
-  permission/private-NTFS, configuration/schema mismatch, capacity and uncertain
+  filesystem permission, configuration/schema mismatch, capacity and uncertain
   commit. Preserve per-delivery proof and let the existing component own the
   distinction; the coordinator only decides whether it may schedule another wake.
 - A documented allowed invocation path and completion/result correlation for the

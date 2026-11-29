@@ -7,7 +7,7 @@ against the NAS. The c036 artifact is unchanged and does not contain this code.
 ## Version and ownership boundary
 
 New candidates and new staging retain the exact `dependencies.json` producer
-pin `15f40f94b5e369be1fe63c355205cc3ff3c943c4`. Read-only verification of an
+pin `cf9373bd764ca52574c799cede1d917d5a9290fa`. Read-only verification of an
 already-recorded package additionally accepts only these native historical pairs:
 
 | Program source | Producer source | Purpose |
@@ -20,13 +20,14 @@ already-recorded package additionally accepts only these native historical pairs
 | `9f8b0969f3a07d62bb10b04d9de5973888d4bd98` | `bbdb0e2748bb5611827803daffa1302e67a2c624` | Verify the installed production package that the HTTP-capable pin replaces. |
 | `f7133563e6e6489086c6550d4774b52c012e01f1` | `bbdb0e2748bb5611827803daffa1302e67a2c624` | Verify the preserved previous package of the same installed generation for rollback inspection. |
 | `461324d100ed134e2ae1b9755608d258984aeffc` | `3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e` | Verify the previously released package and its original producer-derived profile before the stopped package-local transaction to the dotted-result-filename producer. |
+| `d6cfe94cbf88f8023606dc51520062b3789d25d7` | `15f40f94b5e369be1fe63c355205cc3ff3c943c4` | Verify the recorded candidate from the twelfth packaging run for an in-place upgrade. This candidate was never deployed to production. |
 
 This exception does not stage or execute historical programs. It does not accept
 arbitrary old revisions, an invented profile or a substituted producer. Legacy
 schema 1/2 execution remains retired. Historical task records remain readable.
 The bbdb pairs were added on 2026-11-04 because that generation is already
 installed on the production host and was absent from this list; recording them
-does not widen staging, which stays pinned to `15f40f94b`.
+does not widen staging, which stays pinned to `cf9373bd`.
 
 The bbdb producer preserves original queue/receipt/root identities but can retain
 diagnostic retry counters above 12. Old Go readers reject those records even
@@ -107,8 +108,7 @@ an owned host defers. It does not stop an endpoint, infer ordinary state from
 `agents: 0`, query NAS admission, or advance a queue.
 
 The lifecycle must be confirmed stopped with no attention or handoff. The
-original host status/run, installed Node and read-only Windows owner/process
-evidence must prove the old host, referenced Pi/Runtime/Herdr and both producer
+original host status/run, installed Node and read-only Windows process evidence must prove the old host, referenced Pi/Runtime/Herdr and both producer
 executables absent. A recovered original observation requires its original
 infrastructure recovery configuration/attempt digests and backup. Process
 metadata unavailable or a still-running old 57 means refusal, not a stop permit.
@@ -178,6 +178,10 @@ follows asynchronous observation and applies to durable rollback recovery, so
 an interrupted reverse intent retains its marker/attention across restart.
 The transaction does not disable transfer or rewrite the original request to
 obtain this proof. Active queues retain the compatible producer instead.
+Before rolling back to the old producer, run `lifecycle-summary` and confirm
+that both active and due records are zero. The old reader rejects active
+records containing upload tokens.
+
 Old admission scans can refuse the entire directory,
 including other unmapped jobs. Server rollback does not authorize producer
 downgrade, journal deletion or stripping a mapping. See the
@@ -187,7 +191,8 @@ Plan schema 2 additionally binds the exact nonsecret `transfer.json` bytes
 (bounded SHA-256) and original file generation before asynchronous observation.
 Dry-run reports both. Preparation, every publication, recovery, rollback and
 transition validation compare that original evidence; even an appended newline
-or same-byte replacement refuses without rewriting the file or old HostBinding.
+or same-byte replacement makes that transaction refuse. The producer itself
+uses current configuration when advancing queued work.
 The final comparison follows asynchronous process/package checks. A schema 1
 plan lacking this original evidence remains audit data and is refused with
 `producer_upgrade_transfer_configuration_unrecorded`; the current file is never
@@ -202,12 +207,8 @@ idempotent completed recovery no longer read the old external directory. A
 missing or changed old source still refuses rollback; another same-byte copy
 cannot substitute. No source binary or credential is copied into the archive.
 
-Before replacement, read-only Windows PowerShell compares **complete security
-descriptors for exact equality**, including owner/group/protection/order. A
-different descriptor or unavailable native module refuses publication. There is
-no ACL copy, inheritance exception, global module-path edit or fallback writer.
-The source-only Linux fault fixtures inject this observation; they do not prove
-Windows security or an actual producer EXE invocation.
+A replacement file keeps the operating system defaults for a new file without
+any comparison or repair.
 
 `data/endpoint/producer-upgrade-history/<request-id>/` retains `configuration.json`,
 `lifecycle.json` and `selection.json` as exact original bytes, plus the bounded
@@ -232,8 +233,7 @@ resume preparation. This does not prove power-loss durability.
 Only the designated onsite writer can supply the original endpoint reference
 metadata, selected old manifest/profile/hash and its relation to `pluginRoot`.
 Do not scan the project root or read private credentials to find them. Confirm
-the original transfer config/state roots, unchanged credential references and
-the original journal/attempt inventory for two unknown and three committed
+the original transfer config/state roots and the original journal/attempt inventory for two unknown and three committed
 items. Neither names nor counts authorize changing their contents or status.
 
 The running old 57 host and its stdin ownership remain unconfirmed here. It

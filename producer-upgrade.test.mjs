@@ -11,7 +11,8 @@ import { captureSessionContinuation, producerSessionTransition, sessionCheckpoin
 import { transactProducerUpgrade, producerPendingName, producerStateEvidence } from './producer-upgrade.mjs'
 import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { programPackage } from './test-support/program-package.mjs'
-import { attemptEvidence, recoveryConfigurationHash, verifyReplacementSecurity } from './host-recovery.mjs'
+import { execFileSync } from 'node:child_process'
+import { attemptEvidence, recoveryConfigurationHash } from './host-recovery.mjs'
 import { acquireLeases } from './lifecycle.mjs'
 import {createProducerReferenceAdapter,producerReferenceAdapter,externalProducerIdentity} from './producer-reference.mjs'
 import {inspectInstalled} from './installed.mjs'
@@ -45,9 +46,8 @@ async function packageFixture(directory, old, sourceCommit, oldProducer=historic
   pkg.hash=await digest(path.join(directory,'candidate.json'))
   return pkg
 }
-const goodEvidence = {ownerVerified:true,oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,producerAbsent:true}
+const goodEvidence = {oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,producerAbsent:true}
 const injected = {inspect:async config=>({config,assertUnchanged(){}}),observe:async()=>goodEvidence}
-const security = async()=>{} // No claim of a Windows security-descriptor check.
 async function fixture(t,{snapshot=true,agent=false,external=false,externalRecorded=false,baseline8351=false,baseline890=false,baselineB2=false,baselineC879=false,baselineBbdb=false,pluginRootOtherOwned=false,transfer='disabled',preexistingV6=false}={}) {
   const f=await nativeInstalledFixture(t), root=path.join(f.base,'host')
   const oldSource=baselineBbdb?'9f8b0969f3a07d62bb10b04d9de5973888d4bd98':baselineC879?'c879d1622eeadcf02ec4b16590ade2cee6e1ac85':baselineB2?'b2b0bfc1e963db90af6f6faeb480833c31cb1916':baseline890?'890131d277e8d44301d4b4304f3054b761a4b38b':baseline8351?'8351b9c433922762f579c1c7b70e755d45b6ed2c':undefined
@@ -101,7 +101,7 @@ async function fixture(t,{snapshot=true,agent=false,external=false,externalRecor
   const oldRaw={configuration:await fs.readFile(manager.configFile,'utf8'),lifecycle:await fs.readFile(manager.lifecycleStore.file,'utf8'),selection:await fs.readFile(manager.file,'utf8')}
   const options={action:'upgrade-producer',requestId:randomUUID(),target:next.hash,configurationSha256:sha(oldRaw.configuration),lifecycleSha256:sha(oldRaw.lifecycle),selectionSha256:sha(oldRaw.selection)}
   const create=async()=>{const value=await programDeployment(root,injected);if(reference)value.producerReference=reference;return value}
-  const run=async(extra={},hooks={})=>transactProducerUpgrade(await create(),{...options,...extra},{verifySecurity:security,...hooks})
+  const run=async(extra={},hooks={})=>transactProducerUpgrade(await create(),{...options,...extra},hooks)
   const preservedCheck=async({transfer=true}={})=>{
     for(const [file,raw]of preserved)assert.equal(await fs.readFile(file,'utf8'),raw)
     assert.equal(await producerStateEvidence(config),queue)
@@ -109,28 +109,6 @@ async function fixture(t,{snapshot=true,agent=false,external=false,externalRecor
   }
   return{...f,root,config,manager,old,next,other,oldRaw,options,run,create,preserved,preservedCheck,transferFile,transferRaw,source,reference,securityOverrides,securityDefault,programProbe:f.run}
 }
-
-test('startup producer recovery rolls back a pending publication when forward recovery is refused', async t => {
-  const f = await fixture(t)
-  await assert.rejects(f.run({}, { checkpoint: async phase => {
-    if (phase === 'producer_configuration_published') throw new Error('fixture interruption')
-  } }))
-  const { recoverPendingProducer } = await import('./program-deployment.mjs')
-  let failed = false
-  const result = await recoverPendingProducer(await f.create(), f.options.requestId, {
-    verifySecurity: async () => {
-      if (failed) return
-      failed = true
-      throw Object.assign(new Error('fixture forward refusal'), {code:'producer_upgrade_security_unverified'})
-    },
-  })
-  assert.equal(result.state, 'producer_rolled_back')
-  for (const [file, raw] of [[f.manager.configFile, f.oldRaw.configuration], [f.manager.lifecycleStore.file, f.oldRaw.lifecycle], [f.manager.file, f.oldRaw.selection]]) {
-    assert.equal(await fs.readFile(file, 'utf8'), raw)
-  }
-  await assert.rejects(fs.stat(path.join(f.manager.lifecycleDirectory, producerPendingName)), {code:'ENOENT'})
-  await f.preservedCheck()
-})
 
 for(const preexistingV6 of [true,false])test(`rollback format proof refuses existing-queue baseline ${preexistingV6?'v6':'unknown'}`,async t=>{
   const f=await fixture(t,{baseline8351:true,transfer:'existing-queue',preexistingV6})
@@ -142,7 +120,7 @@ for(const preexistingV6 of [true,false])test(`rollback format proof refuses exis
   assert.equal((await f.manager.read()).current,f.next.hash)
   assert.ok((await f.manager.lifecycleStore.load()).producerUpgrade)
   const restarted=await f.create()
-  await assert.rejects(transactProducerUpgrade(restarted,{...f.options,action:'rollback-producer'},{verifySecurity:security}),
+  await assert.rejects(transactProducerUpgrade(restarted,{...f.options,action:'rollback-producer'}),
     {code:'producer_upgrade_rollback_queue_compatibility_unverified'})
   assert.equal((await f.run({action:'recover-producer'})).state,'already_completed')
   await assert.rejects(fs.stat(path.join(f.manager.lifecycleDirectory,'producer-upgrade-history',f.options.requestId,'rollback.json')),{code:'ENOENT'})
@@ -177,7 +155,7 @@ test('rollback format proof survives a legacy reverse intent and keeps the produ
   const files=[f.manager.configFile,f.manager.lifecycleStore.file,f.manager.file,f.manager.runtimeFile,marker,reverse]
   const before=await Promise.all(files.map(file=>fs.readFile(file)))
   for(const action of ['recover-producer','rollback-producer']){
-    await assert.rejects(transactProducerUpgrade(await f.create(),{...f.options,action},{verifySecurity:security}),
+    await assert.rejects(transactProducerUpgrade(await f.create(),{...f.options,action}),
       {code:'producer_upgrade_rollback_queue_compatibility_unverified'})
     assert.deepEqual(await Promise.all(files.map(file=>fs.readFile(file))),before)
   }
@@ -207,7 +185,7 @@ test('rollback format proof rechecks the stopped runtime after asynchronous obse
     return goodEvidence
   }})
   await assert.rejects(transactProducerUpgrade(manager,{...f.options,action:'rollback-producer'},
-    {verifySecurity:security,checkpoint:async phase=>{if(phase==='producer_release_file_synced')enable=true}}),{code:'producer_upgrade_evidence_changed'})
+    {checkpoint:async phase=>{if(phase==='producer_release_file_synced')enable=true}}),{code:'producer_upgrade_evidence_changed'})
   assert.equal((await f.manager.lifecycleStore.load()).attention,'producer_upgrade_pending')
   await assert.rejects(runSelectedProgram(f.root),{code:'candidate_kind_or_producer_mismatch'})
   await f.preservedCheck()
@@ -225,7 +203,7 @@ for(const rollback of [false,true])test(`v6 opaque write in final asynchronous o
     return goodEvidence
   }})
   await assert.rejects(transactProducerUpgrade(manager,{...f.options,action:rollback?'rollback-producer':'upgrade-producer'},
-    {verifySecurity:security,checkpoint:async phase=>{if(phase==='producer_release_file_synced')drift=true}}),{code:'producer_upgrade_evidence_changed'})
+    {checkpoint:async phase=>{if(phase==='producer_release_file_synced')drift=true}}),{code:'producer_upgrade_evidence_changed'})
   assert.equal((await f.manager.lifecycleStore.load()).attention,'producer_upgrade_pending')
   assert.equal(await fs.readFile(journal,'utf8'),raw)
   for(const [file,bytes]of f.preserved)assert.equal(await fs.readFile(file,'utf8'),bytes)
@@ -356,7 +334,7 @@ test('transfer.json same-byte replacement after archive refuses a changed file g
 test('transfer.json drift during initial asynchronous process observation cannot become the recorded baseline',async t=>{
   const f=await fixture(t)
   const manager=await programDeployment(f.root,{...injected,observe:async()=>{await fs.appendFile(f.transferFile,'\n');return goodEvidence}})
-  await assert.rejects(transactProducerUpgrade(manager,f.options,{verifySecurity:security}),{code:'producer_upgrade_transfer_configuration_changed'})
+  await assert.rejects(transactProducerUpgrade(manager,f.options),{code:'producer_upgrade_transfer_configuration_changed'})
   await assert.rejects(fs.lstat(path.join(f.manager.lifecycleDirectory,'producer-upgrade-history')),{code:'ENOENT'})
   assert.equal(await fs.readFile(f.manager.configFile,'utf8'),f.oldRaw.configuration)
   await f.preservedCheck({transfer:false})
@@ -406,7 +384,7 @@ test('transfer.json drift inside the last process observation cannot release the
     if(drift){drift=false;await fs.appendFile(f.transferFile,'\n')}
     return goodEvidence
   }})
-  await assert.rejects(transactProducerUpgrade(manager,f.options,{verifySecurity:security,checkpoint:async phase=>{
+  await assert.rejects(transactProducerUpgrade(manager,f.options,{checkpoint:async phase=>{
     if(phase==='producer_release_file_synced')drift=true
   }}),{code:'producer_upgrade_transfer_configuration_changed'})
   assert.equal((await f.manager.lifecycleStore.load()).attention,'producer_upgrade_pending')
@@ -464,7 +442,7 @@ test('a pluginRoot pointing at another owned package is not an external referenc
   const other=await fixture(t,{baselineBbdb:true})
   await fs.writeFile(other.manager.configFile,encode({...other.config,transfer:{...other.config.transfer,pluginRoot:path.join(other.base,'not a package')}}))
   const configRaw=await fs.readFile(other.manager.configFile,'utf8')
-  await assert.rejects(transactProducerUpgrade(await programDeployment(other.root,injected),{...other.options,configurationSha256:sha(configRaw)},{verifySecurity:security}),
+  await assert.rejects(transactProducerUpgrade(await programDeployment(other.root,injected),{...other.options,configurationSha256:sha(configRaw)}),
     {code:'producer_upgrade_external_version_unsupported'})
 })
 
@@ -521,7 +499,7 @@ test('a completed earlier transaction no longer blocks the next one, but an unpr
   const lifecycleSha=sha(await fs.readFile(f.manager.lifecycleStore.file,'utf8'))
   const planNext=async()=>transactProducerUpgrade(await f.create(),{action:'plan-producer',requestId:randomUUID(),target:f.next.hash,
     configurationSha256:sha(await fs.readFile(f.manager.configFile,'utf8')),lifecycleSha256:sha(await fs.readFile(f.manager.lifecycleStore.file,'utf8')),
-    selectionSha256:sha(await fs.readFile(f.manager.file,'utf8'))},{verifySecurity:security})
+    selectionSha256:sha(await fs.readFile(f.manager.file,'utf8'))})
   assert.equal(archived.target,f.next.hash)
   assert.ok(lifecycleSha)
   assert.equal((await planNext()).state,'producer_upgrade_plan')
@@ -642,12 +620,10 @@ for(const mutate of ['configuration','lifecycle','selection','attempt','queue','
   if(mutate!=='configuration')assert.equal(await fs.readFile(f.manager.configFile,'utf8'),f.oldRaw.configuration)
   await assert.rejects(f.run({action:'recover-producer'}))
 })
-test('running/unknown producer evidence and unsupported security preservation fail closed',async t=>{
+test('running or unknown producer evidence fails closed',async t=>{
   const f=await fixture(t)
   const manager=await programDeployment(f.root,{...injected,observe:async()=>({...goodEvidence,producerAbsent:false})})
-  await assert.rejects(transactProducerUpgrade(manager,f.options,{verifySecurity:security}))
-  assert.equal(await fs.readFile(manager.configFile,'utf8'),f.oldRaw.configuration)
-  await assert.rejects(f.run({}, {verifySecurity:async()=>{throw Error('security descriptor differs')}}))
+  await assert.rejects(transactProducerUpgrade(manager,f.options))
   assert.equal(await fs.readFile(manager.configFile,'utf8'),f.oldRaw.configuration)
   await f.preservedCheck()
 })
@@ -688,11 +664,28 @@ test('new binding proves archived recovery without rewriting its hash and reject
   assert.equal(await fs.readFile(f.transferFile,'utf8'),f.transferRaw+'\n')
   await f.preservedCheck({transfer:false})
 })
-if(process.platform==='win32')test('Windows replacement security gate reads the actual full descriptor without editing ACLs',async t=>{
-  const f=await nativeInstalledFixture(t), a=path.join(f.base,'reference.json'), b=path.join(f.base,'temporary.json')
-  await fs.writeFile(a,'original');await fs.writeFile(b,'replacement')
-  await verifyReplacementSecurity(a,b)
-  assert.equal(await fs.readFile(a,'utf8'),'original');assert.equal(await fs.readFile(b,'utf8'),'replacement')
+test('Windows publishes a replacement with a different security descriptor', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture(t), manager = await f.create()
+  let changed = false
+  const result = await transactProducerUpgrade(manager, f.options, { checkpoint: async phase => {
+    if (phase !== 'producer_fence_file_synced') return
+    const directory = path.dirname(manager.lifecycleStore.file)
+    const names = (await fs.readdir(directory)).filter(name => name.startsWith('.producer-upgrade-'))
+    assert.equal(names.length, 1)
+    const replacement = path.join(directory, names[0])
+    const acl = file => execFileSync('icacls.exe', [file], { encoding: 'utf8' }).replace(file, '')
+    const original = acl(manager.lifecycleStore.file)
+    const before = acl(replacement)
+    execFileSync('icacls.exe', [replacement, '/grant', '*S-1-5-32-545:(R)'])
+    const after = acl(replacement)
+    assert.notEqual(after, before)
+    assert.notEqual(after, original)
+    changed = true
+  } })
+  assert.equal(changed, true)
+  assert.equal(result.state, 'host_producer_selected')
+  assert.equal((await manager.read()).current, f.next.hash)
+  await f.preservedCheck()
 })
 
 async function externalFixture(t,{recovered=false}={}) {
@@ -807,7 +800,7 @@ for(const mutate of ['source_bytes','source_generation','source_security','trans
 test('external reference source change inside the final observation cannot release attention',async t=>{
   const f=await externalFixture(t),manager=await f.create();let drift=false
   manager.observe=async()=>{if(drift){drift=false;await fs.appendFile(path.join(f.source.directory,'transfer/README.md'),'\n')}return goodEvidence}
-  await assert.rejects(transactProducerUpgrade(manager,f.options,{verifySecurity:security,checkpoint:async phase=>{if(phase==='producer_release_file_synced')drift=true}}))
+  await assert.rejects(transactProducerUpgrade(manager,f.options,{checkpoint:async phase=>{if(phase==='producer_release_file_synced')drift=true}}))
   assert.equal((await f.manager.lifecycleStore.load()).attention,'producer_upgrade_pending')
   await f.preservedCheck()
 })

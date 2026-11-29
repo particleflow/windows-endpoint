@@ -65,9 +65,9 @@ Runtime UUID. The proposed native file contract uses that UUID for both
 `connection_id` and `device_id`, and `herdr.instance_id` for `instance_id`; its
 source implementation has not yet been released or qualified here. This local
 declaration check does not clear the file-mapping diagnostic below or migrate
-any existing Agenvo identity, credential, HostBinding or queue.
+any existing Agenvo identity or queue.
 The producer API base must match existing `transfer.json.origin` byte for byte.
-Do not change a populated queue's binding or replace its original IDs.
+Keep the queue's original IDs.
 
 From PowerShell, using the existing absolute Node path:
 
@@ -126,13 +126,13 @@ and rejects a change during the host run. It neither kills a previously issued
 plugin command nor claims that disabling grants stop permission. Old actions
 retain old roots; task-specific direct CLI calls must
 retain their original pair. No global profile pointer, credential copy, queue
-migration or principal grant occurs. A missing registration,
-configuration or device credential is reported as an unmet prerequisite; the
-archive supplies neither credentials nor permission grants. Setup does not
+migration or principal grant occurs. A missing required registration or
+configuration is reported as an unmet prerequisite. The archive supplies no
+permission grants. Setup does not
 replace an active or differently bound plugin. The finite CLI remains part of
 the one endpoint package, not a separately installed service.
 Control authorization and file-transfer authorization remain separate.
-The original file principal and HostBinding still use the existing Agenvo
+The original file principal still uses the existing Agenvo
 connection/device/instance. A native Runtime connection and a passing local
 `existing_transfer_reference` check do not establish a native control-to-file
 identity mapping. With native mode and a transfer reference, doctor reports
@@ -140,21 +140,19 @@ identity mapping. With native mode and a transfer reference, doctor reports
 `native_file_principal_mapping_unverified`; setup therefore provides no start
 action until its prerequisites are resolved. This blocks claiming a new native
 file chain is connected, not finite consumption of the original authorized
-queue. Its existing credential, IDs, raw binding and references are retained.
-Do not replace the file credential with a Runtime enrollment key or rewrite its
-selector. No server-side mapping or authentication has been verified here.
+queue. Its existing IDs and references are retained. No server-side
+mapping or authentication has been verified here.
 
 `configure` reports `transferConfiguration.networkPolicyFile` in that same
-Herdr private plugin config directory. The new producer reads an optional
+Herdr plugin config directory. The producer reads an optional
 `transfer-network.json` there: `{"version":1,"lan_addresses":["192.0.2.10"]}`
-(the example IP is documentation only). Existing setup owns this private file;
-configure does not write a policy or credential. No policy preserves the old
-route behavior. Do not copy LAN addresses into endpoint.json or change the bound
-transfer.json. Explicit IPs are tried in order; only TCP connection failure falls
+(the example IP is documentation only). Existing setup owns this file.
+Without a policy, the producer uses its default route. Do not copy LAN addresses
+into endpoint.json. Explicit IPs are tried in order; only TCP connection failure falls
 back to the original authority's IPv6. Certificate/auth failures never select
 another route. An invalid policy or conflicting proxy fails visibly.
 
-This candidate pins producer 15f40f94b5e369be1fe63c355205cc3ff3c943c4, plugin
+This candidate pins producer cf9373bd764ca52574c799cede1d917d5a9290fa, plugin
 0.10.1. It retains explicit future result filenames such as `result.png`;
 Server declarations must follow installation of a compatible producer. It does
 not automatically repair, rename, regenerate or upload a completed result with an old declaration.
@@ -172,30 +170,22 @@ stopped joint transaction requires exact recorded 57, 8351 or 890 ownership evid
 Do not present
 this new build as an automatic upgrade of a running old plugin.
 
-The additive `receipt-binding -delivery ID` command reads the original local
-receipt binding without credentials, source bytes or HTTP. It is not
-delivery proof. The 890/0813 package is retained as a recorded historical pair;
-new staging stays pinned and ordinary cross-producer selection remains blocked.
-CI checks the actual packaged EXE using a hash-pinned test-only Go overlay of
-the original producer fixture's child-launch line, retaining all assertions.
-The original dispatcher fixture and formal-EXE fixture are separate evidence;
-neither qualifies system-trust TLS upload. See
-[native upload acceptance](../docs/native-upload-acceptance.md).
+The 890/0813 package remains a recorded historical pair.
 
 This producer registers downloads as metadata and empty parts, without a total
 payload-size/backlog allowance. Existing streaming/worker bounds and actual disk
 space checks remain. `waiting` / `capacity` with a persisted `next_due_at` causes
 the endpoint to re-read the original queue at that deadline; no new delivery or
 network retry policy is created. Capacity without that deadline still pauses.
-No budget file or user migration is needed: queue/locator formats, HostBinding
-and existing configuration bytes are unchanged. The corrected publication
+Each queued record carries an upload token for its transfer selection. The
+producer uses the current transfer configuration and follows normal filesystem
+permissions. The corrected publication
 migration retains old receipts and objects. Older executables still reject
 large retained states: cross-producer program update/rollback stays blocked,
 never deletes state or switches an active external plugin to make rollback fit.
 The fixed-source native tests and packaged EXE metadata check do not replace the
 outstanding production-EXE positive TLS gate or PC/NAS acceptance.
-No stored task, queue, configuration or binding is
-migrated. The source test dispatcher exercises positive HTTPS/NTFS inbound
+This candidate leaves stored task, queue and configuration data in place. The source test dispatcher exercises positive HTTPS/NTFS inbound
 restarts with test-only CA injection; this is separate from the packaged EXE's
 system-trust gate, which remains unpassed.
 
@@ -232,7 +222,7 @@ startup is registered. `deploy recover --root DIR` reconciles an interrupted
 transaction, retaining its selected version, incomplete copies and unknown files.
 `deploy status --root DIR` reports the retained inventory.
 
-A compatible program switch retains original attempts, verifies the ordinary session, file ownership and native process absence. Selection reports
+A compatible program switch retains original attempts, verifies the ordinary session and native process absence. Selection reports
 `taskHistory:preserved_unreconciled`, `businessReplayed:false`, `stopAuthority:false`.
 The first configuration/lifecycle/attempt/session evidence is frozen through
 both selection checks and fsync-to-rename publication; native absence is rechecked

@@ -61,11 +61,13 @@ explicit producer location/config/state pair. A direct-CLI pair must be complete
 and cannot overlap protected program or unrelated component state. Its existing
 Herdr delivery hook must be absent or disabled; diagnostics only observe that
 setting. Native references without the explicit pair keep the original matching
-plugin-registration checks. Neither mode edits registration, queues or credentials.
+plugin-registration checks. Neither mode edits registration or queues.
 
-The finite producer still owns its bytes, provenance receipt, source/API binding,
-private credential and journals. Each finite call checks the current producer registration and required paths. Deployment and diagnostics check package provenance. The endpoint supplies no new file
-principal, TLS route, queue identity or delivery attempt. Control authentication
+The finite producer still owns its bytes, provenance receipt, source/API binding
+and journals. Each finite call checks the producer registration and required paths
+without requiring an upload credential file. Deployment and diagnostics check
+package provenance. The endpoint supplies no new file principal, TLS route, queue
+identity or delivery attempt. Control authentication
 and file authentication remain separate, and their unverified mapping is visible.
 
 Program deployment preserves configuration and official installations. Changed

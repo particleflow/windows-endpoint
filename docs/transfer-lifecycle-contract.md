@@ -8,8 +8,8 @@ notes below are source history, not the current producer qualification.
 ## Closed snapshot capability
 
 Reviewed source `62d27ed995c53f405297eb0069290f3aefba2c51` adds the separate
-`advance-snapshots` action. It selects only due, already-admitted private upload
-bytes for the original HostBinding. Registered/live sources, downloads, source
+`advance-snapshots` action. It selects only due, already-admitted retained upload
+bytes. Registered/live sources, downloads, source
 collection are outside this action.
 
 This action has its own strict response parser. Every accepted response requires
@@ -18,8 +18,8 @@ This action has its own strict response parser. Every accepted response requires
 `admitted:true` and `registered:false`. They do not carry a lifecycle schema or
 deadline. Ordinary `advance-results` still requires its original lifecycle
 checks. An unsupported binary never falls back to that
-general action. The existing inventory/provenance, config/credential, private
-directory pair, TLS and producer queue validation apply to every invocation.
+general action. The existing inventory/provenance, configuration, directory pair,
+TLS and producer queue validation apply to every invocation.
 Plugin version `0.10.1` alone is not a capability or qualification check.
 
 The existing finite polling interval applies; due selection
@@ -50,7 +50,7 @@ Only four required fields:
 | `schema` | Exact version literal, rejected on unknown versions. |
 | `state` | `due`: existing eligible durable work now; `idle`: no eligible work in the existing queue, **not business completion or discovery of unadmitted results**; `waiting`: existing work is not due yet; `blocked`: owner intervention needed; `unknown`: authoritative outcome not established. |
 | `next_due_at` | UTC RFC3339 timestamp (Go emits up to nine fractional digits) for the earliest eligible queue/association retry. Mandatory and future for `waiting`; all other states use `null`. Preserve the original string and round a Node wake up to the next millisecond. Never invent or reset a queue deadline. |
-| `error_class` | `none`, `transient` (network/server retry already governed by the queue), `busy` (another owner/worker), `authentication` (missing/expired/revoked authorization), `permission` (private storage/NTFS access failure), `configuration` (origin/root/digest/schema mismatch), `capacity`, or `unknown`. |
+| `error_class` | `none`, `transient` (network/server retry already governed by the queue), `busy` (another owner/worker), `authentication` (missing or rejected upload token), `permission` (filesystem access failure), `configuration` (invalid origin, root or schema), `capacity`, or `unknown`. |
 
 Classification must come from the existing component's typed result, not from
 the coordinator parsing stderr or treating exit 1 as retryable. Keep the CLI's
@@ -58,6 +58,11 @@ existing delivery/reference fields unchanged; do not include credentials, raw
 paths, payloads, full logs, new task IDs or private journal details. The caller
 owns one bounded command invocation and correlates only its returned stdout (or
 that invocation's Herdr log ID), so no new persistent operation ID is needed.
+
+Each new record carries a required `upload_token` signed for its transfer selection.
+The producer sends it in the `Authorization` header and preserves `Memoh-Transfer-Context`.
+An old record without a token reports `blocked / authentication`. Service-side
+registration of the same delivery can fill in the missing token.
 
 Summary must be non-mutating: no `ReclaimConfirmed`, admission, journal rewrite,
 retry reset, account-auth fallback or credential creation. A summary failure

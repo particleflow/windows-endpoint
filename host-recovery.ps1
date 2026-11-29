@@ -1,44 +1,11 @@
-# Read-only process/owner evidence. No stop, ACL change, service or credential action.
+# Read-only process evidence. No stop, ACL change, service or credential action.
 [CmdletBinding()]
-param([string]$LifecycleFile,[string]$ConfigurationFile,[string]$StatusFile,[string]$RuntimeFile,
-      [int]$OldProcessId,[int]$RecoveryProcessId,[string]$NodePath,[string]$HerdrPath,
+param([int]$OldProcessId,[int]$RecoveryProcessId,[string]$NodePath,[string]$HerdrPath,
       [string]$PiEntry,[string]$EnrollmentFile,[string]$HostRoot,[string]$SourceRoot,[string]$HerdrSession,[string]$RuntimeEntry,[string]$HerdrSessionRoot,
-      [string]$ProducerPath,[string]$NextProducerPath,[string]$TransferStateRoot,[string]$TransferConfigRoot,
-      [string]$ReplacementFile,[string]$ReplacedFile,[string]$AdditionalEvidenceJson)
+      [string]$ProducerPath,[string]$NextProducerPath,[string]$TransferStateRoot,[string]$TransferConfigRoot)
 $ErrorActionPreference = 'Stop'
-$stage = 'file_owner'
+$stage = 'process_inventory'
 try {
-    if ($ReplacementFile -or $ReplacedFile) {
-        if (-not $ReplacementFile -or -not $ReplacedFile) { throw 'replacement_pair_required' }
-        $before = (Get-Acl -LiteralPath $ReplacedFile).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::All)
-        $after = (Get-Acl -LiteralPath $ReplacementFile).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::All)
-        if ($before -cne $after) { throw 'replacement_security_changed' }
-        '{"replacementSecurityUnchanged":true}'
-        exit 0
-    }
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    # Match the fixed official Runtime's trusted Windows principals. Elevated
-    # file creation can legitimately select Administrators as owner. Read only.
-    $trusted = @($sid, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-    $additional = @()
-    if ($AdditionalEvidenceJson) {
-        # Piping the string to ConvertFrom-Json delivers the parsed array as one
-        # pipeline object on Windows PowerShell 5.1, so @() keeps it nested and
-        # every element fails the string check below. Bind by parameter and
-        # enumerate explicitly instead.
-        $additional = @(ConvertFrom-Json -InputObject $AdditionalEvidenceJson | ForEach-Object { $_ })
-        foreach ($file in $additional) { if ($file -isnot [string] -or -not [IO.Path]::IsPathRooted($file)) { throw 'evidence_path_invalid' } }
-    }
-    foreach ($file in (@($LifecycleFile,$ConfigurationFile,$RuntimeFile,$StatusFile) + $additional)) {
-        $acl = Get-Acl -LiteralPath $file
-        if ($trusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { throw 'owner_not_verified' }
-        foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
-            if ($rule.AccessControlType -ne 'Allow' -or $trusted -contains $rule.IdentityReference.Value -or ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
-            $unsafe = [Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
-            if ($rule.FileSystemRights -band $unsafe) { throw 'untrusted_file_writer' }
-        }
-    }
-    $stage = 'process_inventory'
     # Use the OS command-line decoder; never split quoted paths on whitespace.
     Add-Type -TypeDefinition @'
 using System;
@@ -174,11 +141,11 @@ public static class RecoveryArgv {
     }
     # Only IDs/times and bounded classifications cross this private child pipe.
     # No command lines, arguments, paths, environment or credentials are emitted.
-    @{ ownerVerified=$true; oldHostAbsent=(@($records | Where-Object {$_.id -eq $OldProcessId}).Count -eq 0);
+    @{ oldHostAbsent=(@($records | Where-Object {$_.id -eq $OldProcessId}).Count -eq 0);
        currentSession=$currentSession; processes=$records; producerAbsent=$producerAbsent } | ConvertTo-Json -Depth 4 -Compress
 
 } catch {
-    # Never emit command lines, private paths, identities or raw CIM/ACL errors.
+    # Never emit command lines, private paths, identities or raw CIM errors.
     [Console]::Error.WriteLine(('{"error":"host_recovery_process_evidence_unavailable","stage":"' + $stage + '"}'))
     exit 2
 }

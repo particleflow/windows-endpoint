@@ -175,8 +175,8 @@ test('offline local profile commit resumes after both publications without repla
   await fs.writeFile(path.join(f.manager.lifecycleDirectory, 'host-status.json'), JSON.stringify({ schema: 1, owner: 'windows-endpoint-host', phase: 'stopped', attention: null, pid: 4242, runId: randomUUID(), updatedAt: Date.now() }))
   await prepareProfileSwitch(options); await archiveProfileSwitch(options)
   const inspect = async config => ({ config, assertUnchanged() {} })
-  const observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
-  await assert.rejects(commitProfileSwitch(options, { inspect, observe: async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: false }) }), { code: 'deployment_profile_switch_host_unverified' })
+  const observe = async () => ({ oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
+  await assert.rejects(commitProfileSwitch(options, { inspect, observe: async () => ({ oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: false }) }), { code: 'deployment_profile_switch_host_unverified' })
   await assert.rejects(commitProfileSwitch(options, { inspect, observe, checkpoint: async p => { if (p === 'configuration_file_synced') await fs.appendFile(f.manager.configFile, ' ') } }), { code: 'deployment_profile_switch_evidence_changed' })
   assert.deepEqual(await fs.readFile(store.file), stateRaw)
   await fs.writeFile(f.manager.configFile, configRaw)
@@ -488,7 +488,7 @@ async function retainedFixture(t) {
   await f.manager.lifecycleStore.save({ ...state, sessionContinuation: await captureSessionContinuation(f.config) })
   let observations = 0
   const options = { inspect: async () => ({ config: f.config, assertUnchanged() {} }),
-    observe: async () => { observations++; return { ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true } } }
+    observe: async () => { observations++; return { oldHostAbsent: true, referencedProcessesAbsent: true } } }
   const manager = await programDeployment(f.root, options)
   await manager.stage(f.b.directory, f.b.hash)
   return { ...f, manager, options, attempt, raw, statusFile, logFile, observations: () => observations }
@@ -505,7 +505,7 @@ test('a verified stopped native program update retains a stale official marker w
   const marker = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'herdr.sock')
   const generation = '12345:1770000000000000000'
   await fs.mkdir(path.dirname(marker), { recursive: true }); await fs.writeFile(marker, generation)
-  f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
+  f.manager.observe = async () => ({ oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
   const state = await fs.readFile(f.manager.lifecycleStore.file)
   assert.equal((await f.manager.select(f.b.hash, 'update')).state, 'selected')
   assert.equal(await fs.readFile(marker, 'utf8'), generation)
@@ -520,7 +520,7 @@ for (const kind of ['missing_status_proof', 'live_server', 'unknown_probe', 'mal
   await fs.mkdir(path.dirname(marker), { recursive: true }); await fs.writeFile(marker, generation)
   f.manager.observe = async () => {
     if (kind === 'unknown_probe') throw new Error('synthetic unreadable native status')
-    return { ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true,
+    return { oldHostAbsent: true, referencedProcessesAbsent: true,
       ...(kind === 'missing_status_proof' ? {} : { herdrAbsent: kind !== 'live_server' }) }
   }
   const journal = await fs.readFile(f.manager.file), state = await fs.readFile(f.manager.lifecycleStore.file)
@@ -536,7 +536,7 @@ for (const kind of ['generation', 'removed', 'live_server', 'attempt']) test(`a 
   const f = await retainedFixture(t), marker = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'herdr.sock')
   await fs.mkdir(path.dirname(marker), { recursive: true }); await fs.writeFile(marker, '12345:1770000000000000000')
   let changed = false
-  f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: !(changed && kind === 'live_server') })
+  f.manager.observe = async () => ({ oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: !(changed && kind === 'live_server') })
   f.manager.checkpoint = async phase => {
     if (phase !== 'journal_file_synced') return
     changed = true
@@ -558,7 +558,7 @@ test('a retained marker needs the same recovery proof even when the attempt dire
   const f = await retainedFixture(t), marker = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'herdr.sock')
   await fs.rm(path.dirname(path.dirname(f.attempt)), { recursive: true }) // this fixture's own synthetic task only
   await fs.mkdir(path.dirname(marker), { recursive: true }); await fs.writeFile(marker, '12345:1770000000000000000')
-  f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
+  f.manager.observe = async () => ({ oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
   assert.equal((await f.manager.select(f.b.hash, 'update')).state, 'selected')
   assert.equal(await fs.readFile(marker, 'utf8'), '12345:1770000000000000000')
 })
@@ -590,7 +590,7 @@ test('compatible stopped program switch retains the original durable unknown che
 test('a component appearing at atomic selector publication still blocks a historical program switch', async t => {
   const f = await retainedFixture(t), before = await fs.readFile(f.manager.file)
   let calls = 0
-  f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: ++calls < 2, referencedProcessesAbsent: true })
+  f.manager.observe = async () => ({ oldHostAbsent: ++calls < 2, referencedProcessesAbsent: true })
   await assert.rejects(f.manager.select(f.b.hash, 'update'), { code: 'deployment_retained_processes_unknown' })
   assert.deepEqual(await fs.readFile(f.manager.file), before)
   assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)
@@ -609,14 +609,13 @@ test('interrupted retained-history selection requires recovery and preserves the
   await preserve(f)
 })
 
-for (const kind of ['agent_history', 'native_unknown', 'unverified_principal']) test(`historical retention refuses ${kind} without changing original task or selection`, async t => {
+for (const kind of ['agent_history', 'native_unknown']) test(`historical retention refuses ${kind} without changing original task or selection`, async t => {
   const f = await retainedFixture(t), state = await f.manager.lifecycleStore.load()
   if (kind === 'agent_history') { const snapshot = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'session.json'); await fs.mkdir(path.dirname(snapshot), { recursive: true }); await fs.writeFile(snapshot, JSON.stringify({ version: 3, workspaces: [{ id: 'original', tabs: [{ panes: { p: { cwd: f.config.sourceRoot, agent_session: { original: true } } } }] }] })) }
   if (kind === 'native_unknown') f.manager.observe = async () => { throw new Error('synthetic unknown native ownership') }
-  if (kind === 'unverified_principal') f.manager.observe = async () => ({ ownerVerified: false, oldHostAbsent: true, referencedProcessesAbsent: true })
   const attempt = await fs.readFile(f.attempt), journal = await fs.readFile(f.manager.lifecycleStore.file)
   try { const result = await f.manager.select(f.b.hash, 'update'); assert.equal(result.state, 'deferred') }
-  catch (error) { assert.ok(['native_unknown', 'unverified_principal'].includes(kind)); assert.ok(error.code) }
+  catch (error) { assert.equal(kind, 'native_unknown'); assert.ok(error.code) }
   assert.equal((await f.manager.read()).current, f.a.hash)
   assert.deepEqual(await fs.readFile(f.attempt), attempt); assert.deepEqual(await fs.readFile(f.manager.lifecycleStore.file), journal)
   await preserve(f)
@@ -627,7 +626,7 @@ for (const changed of ['attempt', 'status', 'configuration', 'lifecycle']) test(
   f.manager.observe = async () => {
     const file = { attempt: f.attempt, status: f.statusFile, configuration: f.manager.configFile, lifecycle: f.manager.lifecycleStore.file }[changed]
     await fs.appendFile(file, '\n')
-    return { ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true }
+    return { oldHostAbsent: true, referencedProcessesAbsent: true }
   }
   await assert.rejects(f.manager.select(f.b.hash, 'update'), error => /^deployment_(retained_work_changed|configuration_changed)$/.test(error.code))
   assert.equal((await f.manager.read()).current, f.a.hash)
@@ -679,7 +678,7 @@ test('stopped observation recheck permits a compatible update while preserving o
 })
 test('stopped observation update retains live_component rejection', async t => {
   const f = await stoppedObservationRetention(t)
-  f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: false })
+  f.manager.observe = async () => ({ oldHostAbsent: true, referencedProcessesAbsent: false })
   const before = await fs.readFile(f.manager.file)
   await assert.rejects(f.manager.select(f.b.hash, 'update'), { code: 'deployment_retained_processes_unknown' })
   assert.deepEqual(await fs.readFile(f.manager.file), before); assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)

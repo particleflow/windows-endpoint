@@ -8,7 +8,8 @@ const payload = Buffer.from('result!')
 const record = () => closedRecord('C:/Synthetic/MixedCase/Source//', payload)
 
 test('seals one nested result with fixed synthetic identities and content evidence', () => {
-  const { version, task, artifact, closed, sha256, size_bytes } = record()
+  const { version, task, artifact, closed, sha256, size_bytes, upload_token } = record()
+  assert.match(upload_token, /^mtr_[A-Za-z0-9_-]{43}$/)
   assert.equal(version, 1)
   assert.deepEqual(
     [task.operation_id, task.bot_id, task.user_id, task.session_id, task.target_id],

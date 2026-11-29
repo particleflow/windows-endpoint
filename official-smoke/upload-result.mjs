@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { transferFixture } from './nas-fixture.mjs'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -30,6 +30,7 @@ export function closedRecord(sourceRoot, payload) {
     },
     artifact: { source_ref: `${botId}/fixture-project/2026-01-01/result.txt`, mime: 'text/plain' },
     closed: true,
+    upload_token: `mtr_${'A'.repeat(43)}`,
     sha256: sha(payload),
     size_bytes: payload.length,
   }
@@ -62,33 +63,6 @@ export function verifyRegistration(output, deliveryId) {
   throw new Error('registration_invalid')
 }
 
-const stderrCategories = [
-  ['target_not_fresh_or_contained', /fixture target not fresh or not contained/i],
-  ['descriptor_conversion_failed', /fixture descriptor failed/i],
-  ['directory_creation_failed', /fresh fixture directory failed/i],
-  ['file_creation_failed', /fresh fixture file failed/i],
-  ['type_or_module_load_failed', /Add-Type|CompilerErrors|TypeNotFound|CouldNotAutoloadMatchingModule|Import-Module|could not (?:load|be loaded)/i],
-  ['command_or_script_not_found', /CommandNotFoundException|is not recognized|does not exist.+\.ps1|argument.+-File.+does not exist/i],
-  ['input_read_failed', /Get-Content|ConvertFrom-Json|GetFullPath|PathNotFound/i],
-]
-
-function summarizeStderr(stderr) {
-  const counts = {}
-  for (const line of stderr.split(/\r?\n/)) {
-    if (!line.trim()) continue
-    let category
-    try {
-      const { privateFixtureStage: stage, state } = JSON.parse(line)
-      if (['compile', 'read_input', 'create'].includes(stage) && ['started', 'completed'].includes(state)) {
-        category = `${stage}_${state}`
-      }
-    } catch { /* Non-JSON diagnostics are classified by fixed patterns below. */ }
-    category ??= stderrCategories.find(([, pattern]) => pattern.test(line))?.[0] ?? 'other'
-    counts[category] = (counts[category] ?? 0) + 1
-  }
-  return counts
-}
-
 function summarizeProducerStdout(stdout) {
   const fields = {}
   let decision
@@ -105,7 +79,7 @@ class SmokeFailure extends Error {
   constructor(code, { status, stderr = '', stdout, stdoutBytes } = {}) {
     super(code)
     this.code = code
-    this.details = { stderr: summarizeStderr(stderr) }
+    this.details = { stderr: stderr.split(/\r?\n/).filter(line => line.trim()).length }
     if (Number.isInteger(status)) this.details.exitCode = status
     if (Number.isInteger(status) && status !== 0 && stdoutBytes !== undefined) {
       this.details.stdout = summarizeProducerStdout(stdout)
@@ -137,27 +111,6 @@ function runFile(exe, args, env, input, stage, producer = false) {
     child.stdin.on('error', () => { stdinFailed = true })
     child.stdin.end(input)
   })
-}
-
-async function createPrivateFixture(systemRoot, root, items) {
-  const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const input = path.join(root, `endpoint-upload-input-${randomUUID()}.json`)
-  try {
-    await writeFile(input, JSON.stringify({ root, items }), { flag: 'wx' })
-  } catch {
-    throw new SmokeFailure('private_fixture_input_write_failed')
-  }
-  let failure
-  try {
-    const result = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-File',
-      fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', input], undefined, undefined, 'private_fixture')
-    if (result.status !== 0) failure = new SmokeFailure('private_fixture_failed', result)
-  } catch (error) {
-    failure = error
-  }
-  try { await rm(input) }
-  catch { failure ??= new SmokeFailure('private_fixture_input_cleanup_failed') }
-  if (failure) throw failure
 }
 
 function pathFacts(given) {
@@ -208,14 +161,10 @@ async function smoke(args) {
       server.listen(0, '127.0.0.1', resolve)
     })
     const origin = `http://127.0.0.1:${server.address().port}`
-    code = 'private_fixture_unexpected_failure'
-    await createPrivateFixture(systemRoot, fixtureBase, [
-      { kind: 'directory', path: root },
-      { kind: 'directory', path: config },
-      { kind: 'directory', path: state },
-      { kind: 'file', path: path.join(config, 'transfer.json'), content: JSON.stringify({ version: 1, origin, source_root: source }) },
-      { kind: 'file', path: path.join(config, 'device.credential'), content: 'synthetic-cli-device' },
-    ])
+    code = 'fixture_transfer_configuration_failed'
+    await mkdir(config, { recursive: true })
+    await mkdir(state)
+    await writeFile(path.join(config, 'transfer.json'), JSON.stringify({ version: 1, origin, source_root: source }), { flag: 'wx' })
     code = 'fixture_source_directory_failed'
     await mkdir(path.dirname(file), { recursive: true })
     code = 'fixture_source_write_failed'

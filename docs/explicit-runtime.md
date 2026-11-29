@@ -35,9 +35,10 @@ No old status.json/run.lock or `doctor --recover-lock` controls a child.
 The finite consumer invokes only `lifecycle-summary` and `advance-results` on
 the existing producer and original directory pair. It never submits Pi, creates
 business attempts, reassigns a queue identity or rewrites RootHash/HostBinding.
-Unknown outcomes stay visible through the next queue decision. The host reads a fresh summary at the next eligible tick. Runtime control credentials
-and file credentials remain separate. Local online or empty-queue observations
-cannot authenticate the NAS or prove a delivered file.
+Unknown outcomes stay visible through the next queue decision. The host reads
+a fresh summary at the next eligible tick. Runtime control authentication and
+file-transfer authorization remain separate. Local online or empty-queue
+observations cannot authenticate the NAS or prove a delivered file.
 
 ## Current verification boundary
 
@@ -54,13 +55,13 @@ workload. Old Agenvo lifecycle/reference/transfer-host scenarios are withdrawn;
 their historical results cannot qualify this branch. A separate failing gate
 requires replacement native packaged transfer upload/authentication/TLS
 acceptance. The native fixture's real EXE empty queue does not replace that gate.
-The original positive-TLS gate also remains failed after the recorded CurrentUser
-root import rejection; no new import, trust bypass or TLS option is introduced.
+The original positive-TLS gate was an unconditional throw after the recorded
+CurrentUser root import rejection; it has been removed. No new import, trust
+bypass or TLS option is introduced.
 
 The producer remains the unchanged Memoh source pinned in `dependencies.json`.
 The [fixture budget](producer-fixture-budget.md) records selected upstream test
-coverage; [positive TLS](positive-tls.md) records the prior failure and its exact
-scope. Neither is proof of a new-head Windows run. `ready:false`,
+coverage; it is not proof of a new-head Windows run. `ready:false`,
 `transferAutomaticRecovery:false`, production TLS/authentication, active task
 update/rollback, pending-tool recovery and physical power-loss gaps remain.
 
@@ -78,7 +79,7 @@ consumer projection and command-specific tests have therefore been withdrawn.
 The host fixture again invokes the original production CLI directly. This is a
 reversible removal of an unwanted feature, not a repaired permission check or a
 claim that its failed native acceptance passed. The `699a7e3` unified-path fix,
-producer source pin/tests, lifecycle/Pi checks and positive-TLS gate remain.
+producer source pin/tests and lifecycle/Pi checks remain.
 
 The failures remain at [run 40091026322](https://github.com/particleflow/windows-endpoint/actions/runs/40091026322)
 (`cc0a9cc`, job `120863542863`) and

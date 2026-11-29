@@ -1,5 +1,7 @@
 # Retained snapshot consumer and producer qualification
 
+The current producer pin is `cf9373bd764ca52574c799cede1d917d5a9290fa`.
+
 The consumer source `3c970163feeb949a3d5b73af590f6ca1116bc3fd` is locally
 cherry-picked onto retirement head `c221aedfb600249ca2f8547a036c5b21019943ba`
 as `a95604338dccba237d9f2762c51ccbb0b5218b90`. It changes only the finite
@@ -45,6 +47,43 @@ verified; that step has since been removed from the workflow. These results qual
 the exact-source build, producer fixtures, package smoke and fixture-NAS upload
 for this pin; they are not positive system-trust TLS evidence and not real
 PC/NAS acceptance.
+
+Run
+[46286910959](https://github.com/particleflow/windows-endpoint/actions/runs/46286910959)
+(2026-11-29, 16:57:55Z to 17:04:53Z) built branch `package/endpoint-20261129`
+at tree-only source commit `d6cfe94cbf88f8023606dc51520062b3789d25d7`, whose
+tree equals local `26bf5ae412a18a1035bb936cd54026c626505f68`, with the same
+producer source `15f40f94b5e369be1fe63c355205cc3ff3c943c4` and runtime source
+`9601ac062a3b65477db8db76bcaa521265ba7ee2`. All four jobs succeeded: the Linux
+unit, Windows unit, official-dependency and explicit-host jobs. This is the
+first packaging run to end in `success` since the trusted-certificate step was
+added on 2026-10-23; that step failed from that date, was later only an
+unconditional throw, and was removed in source commit `d6cfe94c`. Explicit-host
+steps 2-18 all passed with the same steps as run `46261326471`, including the
+real-component host smoke, producer native fixtures, Pi payload, production-EXE
+explicit route, candidate retention and a real upload to the fixture NAS
+through the packaged transfer CLI; the job now ends with the real-upload step.
+
+The candidate artifact for that run is
+`windows-endpoint-review-d6cfe94cbf88f8023606dc51520062b3789d25d7`, with
+archive `windows-endpoint-review-d6cfe94cbf88-win32-x64.zip` (23,489,875 bytes,
+112 entries, SHA-256
+`c8272530b37c0964d1c7bbba824c832e2ee0405114b6977bbf1fdf050f78f238`),
+`candidate.json` SHA-256
+`8fc82fb94db12180d5a20dac94a1cf22d42f1a353edfe2a48dbd23dde550e407`,
+`transfer/transferqueue.exe` SHA-256
+`8d4bd1f444f3513a1b4c83570b4c5af91e212c09ad539adf3b94f907e8b0b9de`, the
+same as run `46261326471`, and `transfer/SHA256SUMS.json` SHA-256
+`798e4d6452b2d9ae2115eab0cde98d64ae6ae8347a8308570b47692f261fc45e`. The
+archive and manifest hashes, byte count and entry count were recomputed and
+matched after retrieval; all eight package-smoke checks passed
+(`package-smoke.json`). Compared entry by entry with the `46261326471`
+candidate, 111 of the 112 entries are byte-identical; only `candidate.json`
+differs, and only in its `source_commit` field. The positive trusted-TLS
+assertion remains unverified: the candidate manifest still records
+`positive_production_tls: unverified`, which is not part of the packaging
+workflow and is to be verified on the target PC against the real server
+before deployment.
 
 The candidate artifact
 `windows-endpoint-review-6d5f904b110ef35a3c8a623c20f2e7e69b4545ec` contains

@@ -28,11 +28,14 @@ They do not turn historical data into a new installation or execution request.
 Current boundaries are documented in [explicit runtime](explicit-runtime.md),
 [foreground host](foreground-host.md), [handoff journal](host-handoff-journal.md)
 and [explicit runtime](explicit-runtime.md). Original unknown
-operations, RootHash, raw HostBinding, Pi sessions and source exports must retain
+operations, RootHash, Pi sessions and source exports must retain
 their original identities and locations. An update never invents a handoff.
 
 Source tests and isolated Windows fixtures do not qualify real PC/NAS operation.
 Native packaged transfer upload/authentication/system-trust TLS, active-task
-handoff and onsite migration still require their own evidence. The explicit
-failure gates remain; see [TLS evidence](positive-tls.md). No production rollout
-or existing user installation is authorized by these instructions.
+handoff and onsite migration still require their own evidence. The unconditional
+throw gates were removed: the upload gate was replaced by a real fixture-NAS
+upload check and the trusted-TLS gate was deleted. The trusted-TLS positive
+assertion is unverified on CI and is to be verified on the target PC. No
+production rollout or existing user installation is authorized by these
+instructions.

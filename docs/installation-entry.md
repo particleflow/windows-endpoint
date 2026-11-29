@@ -17,7 +17,8 @@ From an extracted, hash-verified candidate, in the normal authorized account:
 folder plus `NAS-Assistant` is used. No drive/user name or checkout is assumed.
 `References` is the existing schema-3 endpoint reference configuration, containing
 the already authorized identities and paths. It contains no inline credentials.
-Missing grants/profiles remain missing prerequisites, not invented credentials.
+Existing grants and profiles are still required. The endpoint verifies transfer
+configuration without requiring an upload credential file.
 Use `-NodePath` to select the existing official Node executable explicitly; when
 omitted only the existing `node.exe` application on PATH is detected. No software
 is downloaded or installed by this discovery.

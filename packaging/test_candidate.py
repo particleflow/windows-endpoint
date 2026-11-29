@@ -129,12 +129,7 @@ class CandidateTests(unittest.TestCase):
             self.build()
         self.assertFalse((self.root / 'out').exists())
 
-    def test_extra_producer_files_and_existing_output_are_not_adopted(self):
-        extra = self.producer / 'device.credential'
-        extra.write_text('SYNTHETIC EXCLUDED INPUT', encoding='utf-8')
-        with self.assertRaisesRegex(ValueError, 'unexpected producer files'):
-            self.build()
-        extra.unlink()
+    def test_existing_output_is_not_adopted(self):
         summary = self.build()
         archive = self.root / 'out' / summary['archive']
         before = archive.read_bytes()

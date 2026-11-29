@@ -1,15 +1,15 @@
 # Native EXE upload acceptance seam
 
-This is an acceptance tool, outside the product payload. It changes no release
+This historical record describes a retired acceptance tool outside the product payload. It changes no release
 gate, installation, trust store, credential, queue format or task identity. No
 production NAS/Windows call was made while developing it. Offline tests exercise
 the evidence checks and bounded driver; they are not positive TLS acceptance.
 
-## Current source and recorded prior candidate
+## Recorded candidates
 
-Current source pins published producer
-`15f40f94b5e369be1fe63c355205cc3ff3c943c4`. Use its new exact-head CI
-candidate summary's manifest hash; do not mix it with an old candidate capture.
+The current producer pin is `cf9373bd764ca52574c799cede1d917d5a9290fa`.
+The recorded runs used published producer
+`15f40f94b5e369be1fe63c355205cc3ff3c943c4`. Those runs used their respective candidate summary manifest hashes.
 The prior already-built candidate remains recorded separately, from source
 `890131d277e8d44301d4b4304f3054b761a4b38b`, run
 [40834351440](https://github.com/particleflow/windows-endpoint/actions/runs/40834351440),
@@ -51,6 +51,43 @@ transfer CLI` step passed: it created, completed, committed and queried one
 upload each through the packaged candidate's `transfer/transferqueue.exe`,
 with zero failures. Positive HTTPS acceptance remains unresolved; the workflow
 step that stood for it was an unconditional throw and has been removed.
+
+The next run,
+[46286910959](https://github.com/particleflow/windows-endpoint/actions/runs/46286910959)
+(2026-11-29, 16:57:55Z to 17:04:53Z), built branch
+`package/endpoint-20261129` at tree-only source commit
+`d6cfe94cbf88f8023606dc51520062b3789d25d7`, whose tree equals local
+`26bf5ae412a18a1035bb936cd54026c626505f68`, with the same producer source
+`15f40f94b5e369be1fe63c355205cc3ff3c943c4` and runtime source
+`9601ac062a3b65477db8db76bcaa521265ba7ee2`. All four jobs succeeded: Linux
+unit, Windows unit, official dependencies and explicit host. This is the first
+packaging run to end in `success` since the trusted-certificate step was added
+on 2026-10-23; that step failed from that date, was later only an unconditional
+throw, and was removed in source commit `d6cfe94c`. Explicit-host steps 2-18
+all passed with the same steps as run `46261326471`, including the
+real-component host smoke, producer native fixtures, Pi payload, production-EXE
+explicit route, candidate retention and a real upload to the fixture NAS
+through the packaged transfer CLI; the job now ends with the real-upload step.
+
+Its candidate artifact
+`windows-endpoint-review-d6cfe94cbf88f8023606dc51520062b3789d25d7` has archive
+`windows-endpoint-review-d6cfe94cbf88-win32-x64.zip` (23,489,875 bytes, 112
+entries, SHA-256
+`c8272530b37c0964d1c7bbba824c832e2ee0405114b6977bbf1fdf050f78f238`) and
+`candidate.json` SHA-256
+`8fc82fb94db12180d5a20dac94a1cf22d42f1a353edfe2a48dbd23dde550e407`. Its
+packaged `transfer/transferqueue.exe` is
+`8d4bd1f444f3513a1b4c83570b4c5af91e212c09ad539adf3b94f907e8b0b9de`, the same
+as run `46261326471`, with `transfer/SHA256SUMS.json` SHA-256
+`798e4d6452b2d9ae2115eab0cde98d64ae6ae8347a8308570b47692f261fc45e`. The
+archive and manifest hashes, byte count and entry count were recomputed and
+matched after retrieval; all eight package-smoke checks passed. Entry by entry
+against the `46261326471` candidate, 111 of 112 entries are byte-identical;
+only `candidate.json` differs, and only in its `source_commit` field. The
+positive trusted-TLS assertion remains unverified: the manifest still records
+`positive_production_tls: unverified`, which is not part of the packaging
+workflow and is to be verified on the target PC against the real server
+before deployment.
 
 The d25 source and its b2 candidate remain historical evidence for receipt
 export. The current pin retains those CLI/receipt/recovery sources and the
@@ -94,9 +131,9 @@ Required non-secret references:
 - Verified extracted/selected candidate directory and manifest SHA256.
 - Existing schema-3 endpoint configuration file, already pointing to that
   candidate's producer and its original paired config/state directories.
-  `transfer.json` origin/source root and the existing credential must already
-  be valid; this tool neither writes nor prints them. A current old-57/0894
-  configuration cannot be silently retargeted to 0813 by this command.
+  The `transfer.json` origin and source root must match the endpoint references.
+  The endpoint preflight does not require an upload credential file. A current
+  old-57/0894 configuration cannot be silently retargeted to 0813 by this command.
 - Original single-file `deliverymeta.Closed` JSON: version, task identity
   (operation/bot/user/session/target/run/attempt/generation/root hash), artifact
   reference and MIME, closed flag, SHA256 and byte count. The reference is a
@@ -126,7 +163,7 @@ are existing local references, not new configuration fields or secret values:
 Capture verifies the complete candidate inventory, configured producer path and
 source-root identity, and streams the source SHA256 before/after the run. It uses
 the normal `transferEnvironment`, including the fixed original plugin directory
-pair. The actual EXE resolves existing credentials and uses its production TLS
+pair. The 0813 EXE uses its existing authorization and production TLS
 certificate and hostname checks. There is no CA, token, endpoint, HTTP client or
 verification-bypass argument. It retains the existing LAN/IPv6 policy file.
 
@@ -196,8 +233,8 @@ It reuses `openHerdrQueue(..., true)` and `Inspect` on that read-only queue,
 including existing checksum/checkpoint/release/history readers and OS locks.
 Read-only mode opens only existing lock/locator/journal/history files; it never
 initializes, migrates, truncates, syncs or reclaims them. No private queue parsing
-is added to JavaScript. The reader does not load `device.credential`, open source
-bytes, call HTTP, perform recovery or record NAS ready proof.
+is added to JavaScript. The reader never opens source bytes, calls HTTP, performs
+recovery or records NAS ready proof.
 
 Receipt source is the validated original record's `Job.ReceiptID`, retained
 through existing terminal history. It is bound to the original task, exact

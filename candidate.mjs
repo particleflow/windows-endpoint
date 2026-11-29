@@ -26,6 +26,9 @@ export const previousPinnedProducer = 'bbdb0e2748bb5611827803daffa1302e67a2c624'
 // The producer pinned by endpoint release 461324d, before dotted result file
 // names were accepted. Recording the pair keeps that released package readable.
 export const previousReleaseProducer = '3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e'
+// The candidate from the twelfth packaging run was never deployed to production.
+// Preserve its recorded pair so installations using that candidate can upgrade in place.
+export const twelfthRunProducer = '15f40f94b5e369be1fe63c355205cc3ff3c943c4'
 const historicalProgram = '57ae131eff3fb675a51b6ea5ee945bfa0b9de837'
 const recordedProducerPrograms = new Map([
   [historicalProgram,historicalProducer],
@@ -36,6 +39,7 @@ const recordedProducerPrograms = new Map([
   ['9f8b0969f3a07d62bb10b04d9de5973888d4bd98',previousPinnedProducer],
   ['f7133563e6e6489086c6550d4774b52c012e01f1',previousPinnedProducer],
   ['461324d100ed134e2ae1b9755608d258984aeffc',previousReleaseProducer],
+  ['d6cfe94cbf88f8023606dc51520062b3789d25d7',twelfthRunProducer],
 ])
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const demand = (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }) }

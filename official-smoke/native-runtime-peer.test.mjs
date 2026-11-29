@@ -1,11 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
+import { readFile } from 'node:fs/promises'
 import { runtimeProtocol, validateRuntimeHandshake, createRuntimePeer } from './native-runtime-peer.mjs'
 
 const expected = { key: `mrk_${'a'.repeat(64)}`, teamId: '11111111-1111-4111-8111-111111111111', version: '0.22.0', workspaceBase: 'C:\\Users\\fixture' }
 const metadata = { version: 1, hostname: 'synthetic', os: 'win32', arch: 'x64', client_version: expected.version, workspace_base: expected.workspaceBase, capabilities: ['fs', 'exec', 'host_fs'] }
 const request = () => ({ url: '/api/runtimes/connect', headers: { authorization: `Bearer ${expected.key}`, 'x-team-id': expected.teamId, 'sec-websocket-protocol': runtimeProtocol, 'x-memoh-runtime-metadata': Buffer.from(JSON.stringify(metadata)).toString('base64url') } })
+
+test('native download scenario queues a token and writes its route directly', async () => {
+  const scenario = await readFile(new URL('./native-runtime.mjs', import.meta.url), 'utf8')
+  const job = scenario.slice(scenario.indexOf('const delivery = randomUUID(), job ='), scenario.indexOf("['-action','enqueue-download']"))
+  assert.match(job, /upload_token:/)
+  assert.doesNotMatch(scenario, /device\.credential/)
+  assert.match(scenario, /fs\.writeFile\(routeFile, content, \{ flag: 'wx' \}\)/)
+})
 
 test('native control fixture accepts only the original official protocol, tenant and explicit directory', () => {
   assert.deepEqual(validateRuntimeHandshake(request(), expected), metadata)

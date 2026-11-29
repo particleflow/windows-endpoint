@@ -60,7 +60,7 @@ class RuntimePackageTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.collect()
 
-    def test_changed_source_or_protocol_and_extra_output_fail_before_writing(self):
+    def test_changed_source_or_protocol_fail_before_writing(self):
         source = self.source / 'packages/runtime/src/index.ts'
         original = source.read_bytes()
         source.write_bytes(original + b'changed')
@@ -70,10 +70,6 @@ class RuntimePackageTests(unittest.TestCase):
         proto = self.dist / 'bridge.proto'
         proto.write_bytes(b'other protocol')
         with self.assertRaisesRegex(ValueError, 'protocol differs'):
-            self.collect()
-        proto.write_bytes(original)
-        (self.dist / 'device.credential').write_bytes(b'EXCLUDED')
-        with self.assertRaisesRegex(ValueError, 'unexpected Runtime output'):
             self.collect()
         self.assertFalse((self.base / 'output').exists())
 

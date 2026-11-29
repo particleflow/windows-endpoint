@@ -26,7 +26,7 @@ export class NativeTransferDriver {
     if (process.platform !== 'win32' || process.arch !== 'x64') throw new TransferError('runtime_windows_x64_required')
     try { await validateTransferRegistration(this.config) }
     catch (error) {
-      const reason = ['EACCES', 'EPERM'].includes(error.code) ? 'permission' : error.code === 'transfer_credential_missing' ? 'authentication' : 'configuration'
+      const reason = ['EACCES', 'EPERM'].includes(error.code) ? 'permission' : 'configuration'
       throw new TransferError(`transfer_${reason}`)
     }
     // This cancellation is emitted only before execFile: no child was spawned.

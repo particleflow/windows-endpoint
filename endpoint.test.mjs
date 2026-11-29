@@ -61,7 +61,7 @@ async function fixture(t) {
   await json(path.join(config.agenvoConfigDir, 'config.json'), { schema: 1, deviceId: config.deviceId, instances: [{ id: config.instanceId, kind: 'herdr', binary: path.join(root, catalog.components.herdr.entry), cwd: config.sourceRoot, configRoot: config.herdrConfigRoot }] })
   await fs.writeFile(path.join(config.herdrConfigRoot, 'config.toml'), '# synthetic configuration')
   await json(path.join(config.herdrConfigRoot, 'plugins.json'), [{ plugin_id: 'memoh.delivery', version: catalog.components.transfer.version, enabled: true, plugin_root: path.join(root, 'transfer'), manifest_path: path.join(root, 'transfer/herdr-plugin.toml') }])
-  for (const file of [path.join(config.agenvoConfigDir, 'credentials.json'), path.join(config.piConfigDir, 'auth.json'), path.join(config.transferConfigDir, 'device.credential')]) await fs.writeFile(file, 'DO-NOT-DISCLOSE-OR-PARSE-ME')
+  for (const file of [path.join(config.agenvoConfigDir, 'credentials.json'), path.join(config.piConfigDir, 'auth.json')]) await fs.writeFile(file, 'DO-NOT-DISCLOSE-OR-PARSE-ME')
   await json(path.join(config.transferConfigDir, 'transfer.json'), { version: 1, origin: config.nasOrigin, source_root: config.sourceRoot })
   return { base, root, manifest, config, hash, save }
 }
@@ -291,18 +291,14 @@ test('CLI diagnostics use bounded codes and a failing exit status', () => {
   assert.ok(!result.stderr.includes('PRIVATE-NAS-TOKEN'))
 })
 
-test('transfer preflight binds existing roots and config without reading or repairing credentials', async t => {
+test('transfer preflight accepts matching configuration without a credential file', async t => {
   const f = await fixture(t)
   const file = path.join(f.config.transferConfigDir, 'transfer.json')
-  await validateTransferConfiguration(f.config)
-  const credential = path.join(f.config.transferConfigDir, 'device.credential')
-  assert.equal(await fs.readFile(credential, 'utf8'), 'DO-NOT-DISCLOSE-OR-PARSE-ME')
   await json(file, { version: 1, origin: 'https://other.example.test', source_root: f.config.sourceRoot })
   await assert.rejects(validateTransferConfiguration(f.config), /transfer_configuration_mismatch/)
   await json(file, { version: 1, origin: f.config.nasOrigin, source_root: f.config.sourceRoot })
-  await fs.unlink(credential)
-  await assert.rejects(validateTransferConfiguration(f.config), /transfer_credential_missing/)
-  await assert.rejects(fs.stat(credential), { code: 'ENOENT' })
+  await validateTransferConfiguration(f.config)
+  assert.deepEqual(await fs.readdir(f.config.transferConfigDir), ['transfer.json'])
 })
 
 async function apiBaseFixture(t, schema) {
@@ -360,7 +356,6 @@ for (const schema of [1, 2]) {
     const raw = Buffer.from(`${JSON.stringify({ source_root: f.config.sourceRoot, origin: base, version: 1 }, null, 2)}\r\n`)
     const evidence = Buffer.from('OPAQUE EXISTING JOURNAL; PREFLIGHT MUST NOT REWRITE')
     await fs.writeFile(file, raw); await fs.writeFile(journal, evidence)
-    await fs.writeFile(path.join(locations.config, 'device.credential'), 'SYNTHETIC UNREAD')
     const binding = await digest(file)
     await validateTransferConfiguration(f.config)
     const input = path.join(f.base, 'api-input.json'), output = path.join(f.base, 'api-configured.json')

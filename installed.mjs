@@ -163,7 +163,7 @@ export async function installedDoctor(config, target = null, { run = probe, obse
     if (config.transfer) {
       await inspectInstalledTransfer(config)
       checks.push({ check: 'existing_transfer_reference', state: 'passed' })
-      result.transfer = 'existing_reference_checked; original_file_credential_retained; native_control_file_principal_mapping_unverified'
+      result.transfer = 'existing_reference_checked; native_control_file_principal_mapping_unverified'
     }
     if (target) { result.producer = compareProducerTarget(inspected.config, target).state; checks.push({ check: 'producer_configuration', state: 'passed' }) }
   } catch (error) { checks.push({ check: 'installation_preflight', state: 'blocked', code: error instanceof EndpointError ? error.code : error.code === 'ENOENT' ? 'installation_input_missing' : 'installation_input_unavailable' }) }
@@ -175,7 +175,7 @@ export async function installedDoctor(config, target = null, { run = probe, obse
   return result
 }
 
-// The existing producer owns the package, credentials and queue. Its build
+// The existing producer owns the package and queue. Its build
 // receipt checks selected local bytes; it is not a signed release certificate.
 export async function validateTransferRegistration(config) {
   requireNativeRuntime(config)

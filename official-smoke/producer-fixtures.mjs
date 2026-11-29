@@ -16,12 +16,14 @@ export function testNames(output, prefix) {
   return names
 }
 
+const nativeTestPrefix = 'Test(WindowsNative|WindowsConfigurationAcceptsInheritedUserAccess|LegacyHistoryFrameRoundTripAndRecovery)'
+
 export function fixturePlan(native, cli) {
-  testNames(native.join('\n'), 'TestWindowsNative'); testNames(cli.join('\n'), 'TestCLIPath')
-  const bucket = 'TestWindowsNativePublicationBucketBudget', journal = 'TestWindowsNativeActiveJournal'
+  testNames(native.join('\n'), nativeTestPrefix); testNames(cli.join('\n'), 'TestCLIPath')
+  const bucket = 'TestWindowsNativePublicationBucketBudget', journal = ['TestWindowsNativeActiveJournal', 'TestLegacyHistoryFrameRoundTripAndRecovery']
   const groups = [
-    { name: 'native-core', binary: 'transferqueue.test.exe', tests: native.filter(n => !n.startsWith('TestWindowsNativePublication') && n !== journal) },
-    { name: 'native-active-journal', binary: 'transferqueue.test.exe', tests: native.filter(n => n === journal) },
+    { name: 'native-core', binary: 'transferqueue.test.exe', tests: native.filter(n => !n.startsWith('TestWindowsNativePublication') && !journal.includes(n)) },
+    { name: 'native-active-journal', binary: 'transferqueue.test.exe', tests: native.filter(n => journal.includes(n)) },
     { name: 'native-bucket-budget', binary: 'transferqueue.test.exe', tests: native.filter(n => n === bucket) },
     { name: 'native-publication', binary: 'transferqueue.test.exe', tests: native.filter(n => n.startsWith('TestWindowsNativePublication') && n !== bucket) },
     { name: 'cli-path', binary: 'transferqueue-cli.test.exe', tests: [...cli] },
@@ -46,13 +48,13 @@ export function completedAPIBaseCases(output, expected) {
 }
 
 const taskAPIBaseTests = ['TestTaskAPIBaseLengthBoundary', 'TestTaskAPIBaseBoundaryPreservesChecks']
-export const networkTests = ['TestHostNetworkPolicyKeepsOriginalQueueBinding', 'TestHostNetworkPolicyValidation', 'TestHostNetworkPolicyRejectsProxyConflict']
+export const networkTests = ['TestHostNetworkPolicyKeepsOriginalQueueIdentity', 'TestHostNetworkPolicyValidation', 'TestHostNetworkPolicyRejectsProxyConflict', 'TestConfiguredQueueAdvancesAfterConfigurationEdit']
 export const downloadTests = ['TestDownloadMetadataDoesNotReservePayloadOrBacklog', 'TestDownloadDiskPressureRetainsCheckpointAndWorkerBound', 'TestDownloadDiskPressureKeepsUnknownAssociation']
 export const cliDownloadTests = ['TestCLIDefaultDownloadDoesNotCapSourceSize']
 export const publicationMigrationTests = ['TestPublicationMetadataMigrationPreservesCompleteHistory']
 export const budgetTests = ['TestHostBudgetConfiguration', 'TestBudgetMigrationPreservesIdentityAndUnknown', 'TestBudgetMigrationRejectsBusyMismatchAndCapacity', 'TestBudgetMigrationResumesIncompleteAdmission', 'TestBudgetMigrationProcessCrashAndTornTail']
 export const cliBudgetTests = ['TestCLIBudgetConfigurationAndOldQueueRecovery']
-export const registrationTests = ['TestRegisteredProcessExitBeforeAcknowledgement', 'TestRegisteredSourceRestartAndMissingChanges', 'TestRegisteredSourceResumesReceiptWithoutSnapshot', 'TestRegisteredSourceBlockProofRejectsUndetectedChange']
+export const registrationTests = ['TestRegisteredProcessExitBeforeAcknowledgement', 'TestRegisteredSourceRestartAndMissingChanges', 'TestRegisteredSourceResumesReceiptWithoutSnapshot', 'TestRegisteredSourceBlockProofRejectsUndetectedChange', 'TestProducerUploadsAndCommitsWithSelectionToken']
 export const cliRegistrationTests = ['TestProducerAdmissionPendingCanResumeSameDelivery']
 export const snapshotTests = ['TestSnapshotProducerOnlyAdvancesRetainedPrivateBytes', 'TestSnapshotProducerRejectsExplicitRegisteredAndIndexedJobs', 'TestSnapshotProducerMissingPrivateBytesFailsBeforeNetwork', 'TestSnapshotProducerRetainsAuthorizationAndTLSGuards']
 export const cliSnapshotTests = ['TestCLISnapshotScopeNeverActivatesRegisteredInput']
@@ -130,13 +132,13 @@ export async function verifyFixtures(root, sourceRoot) {
   process.stdout.write(JSON.stringify({ producerTaskAPIBaseBoundary: 'passed', sourceCommit, topLevel: taskAPIBaseTests.length, cases: boundaryCases.length, skipped: 0 }) + '\n')
   const cliBinary = path.join(root, 'transferqueue-cli.test.exe')
   for (const [file, names, selector, contractName] of [
-    [binary, networkTests, '^TestHostNetwork', 'producerNetworkContract'],
+    [binary, networkTests, '^Test(HostNetwork|ConfiguredQueueAdvancesAfterConfigurationEdit$)', 'producerNetworkContract'],
     [binary, downloadTests, '^TestDownload(Metadata|DiskPressure)', 'producerDownloadContract'],
     [cliBinary, cliDownloadTests, '^TestCLIDefaultDownload', 'producerDownloadContract'],
     [binary, publicationMigrationTests, '^TestPublicationMetadataMigrationPreservesCompleteHistory$', 'producerPublicationMigrationContract'],
     [binary, budgetTests, '^Test(HostBudget|BudgetMigration)', 'producerBudgetContract'],
     [cliBinary, cliBudgetTests, '^TestCLIBudget', 'producerBudgetContract'],
-    [binary, registrationTests, '^TestRegistered', 'producerRegistrationContract'],
+    [binary, registrationTests, '^Test(Registered|ProducerUploadsAndCommitsWithSelectionToken$)', 'producerRegistrationContract'],
     [cliBinary, cliRegistrationTests, '^TestProducerAdmissionPending', 'producerRegistrationContract'],
     [binary, snapshotTests, '^TestSnapshotProducer', 'producerSnapshotContract'],
     [cliBinary, cliSnapshotTests, '^TestCLISnapshotScope', 'producerSnapshotContract'],
@@ -147,7 +149,7 @@ export async function verifyFixtures(root, sourceRoot) {
     completedTests(output, names)
     process.stdout.write(JSON.stringify({ [contractName]: 'passed', sourceCommit, tests: names, skipped: 0, largePayloadAcceptance: false }) + '\n')
   }
-  const native = testNames(await execute(path.join(root, 'transferqueue.test.exe'), ['-test.list=^TestWindowsNative'], remaining(30000)), 'TestWindowsNative')
+  const native = testNames(await execute(path.join(root, 'transferqueue.test.exe'), [`-test.list=^${nativeTestPrefix}`], remaining(30000)), nativeTestPrefix)
   const cli = testNames(await execute(path.join(root, 'transferqueue-cli.test.exe'), ['-test.list=^TestCLIPath'], remaining(30000)), 'TestCLIPath')
   const groups = fixturePlan(native, cli)
   process.stdout.write(JSON.stringify({ producerFixturePlan: groups, sourceCommit, suiteTimeoutSeconds: 720 }) + '\n')

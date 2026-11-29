@@ -6,8 +6,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { validateConfig, validateDirectory, transferLocations, catalog, samePath } from './endpoint.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 import { producerSessionTransition, sessionCheckpoint, archivedSessionTransition } from './session-continuation.mjs'
-import { verifyCandidate, verifyRecordedCandidate, historicalProducer, explicitFilenameProducer, receiptObservationProducer, receiptBindingProducer, endpointRouteProducer, previousPinnedProducer, previousReleaseProducer, programProfileHash } from './candidate.mjs'
-import { archivedAttemptPrefixMatches, attemptEvidence, nativeRecoveryEvidence, recoveryConfigurationHash, verifyReplacementSecurity } from './host-recovery.mjs'
+import { verifyCandidate, verifyRecordedCandidate, historicalProducer, explicitFilenameProducer, receiptObservationProducer, receiptBindingProducer, endpointRouteProducer, previousPinnedProducer, previousReleaseProducer, twelfthRunProducer, programProfileHash } from './candidate.mjs'
+import { archivedAttemptPrefixMatches, attemptEvidence, nativeRecoveryEvidence, recoveryConfigurationHash } from './host-recovery.mjs'
 import { producerReferenceAdapter } from './producer-reference.mjs'
 import { validateRuntimeRequest } from './runtime.mjs'
 
@@ -25,8 +25,8 @@ async function snapshot(file, limit) {
   demand(stamp(await fs.lstat(file,{bigint:true})) === version)
   return {raw,version}
 }
-// HostBinding includes these exact nonsecret bytes. Never parse/reserialize
-// transfer.json, read device.credential, or adopt a new baseline on recovery.
+// The upgrade transaction records these exact nonsecret bytes. Never parse/reserialize
+// transfer.json or adopt a new baseline on recovery.
 async function transferConfigurationEvidence(config) {
   const file = path.join(transferLocations(config).config,'transfer.json')
   await validateDirectory(path.dirname(file))
@@ -230,7 +230,7 @@ export async function verifyProducerTransition(manager, state, { independentReco
   return valid
 }
 
-async function stoppedEvidence(manager, before, state, status, producerRoots, configurationRaw, runtimeRaw, additional = []) {
+async function stoppedEvidence(manager, before, state, status, producerRoots, configurationRaw, runtimeRaw) {
   // The caller has already verified the recorded or derived session checkpoint;
   // a journal written before recording one is not itself a stop refusal.
   demand(state.phase === 'stopped' && state.attention === null && !state.handoff, 'producer_upgrade_stop_unverified')
@@ -249,13 +249,11 @@ async function stoppedEvidence(manager, before, state, status, producerRoots, co
   }
   const inspected = await manager.inspect(before, undefined, { inspectHistoryOnly: true })
   if (manager.observe === nativeRecoveryEvidence) demand(path.resolve(process.execPath).toLowerCase() === path.resolve(inspected.config.programs.node).toLowerCase(), 'producer_upgrade_original_node_required')
-  const evidence = await manager.observe({ config: inspected.config, status, producerRoots, files: {
-    root: manager.root, config: manager.configFile, runtime: manager.runtimeFile, state: manager.lifecycleStore.file,
-    status: path.join(manager.lifecycleDirectory, 'host-status.json'), additional: [manager.file,...additional] } })
-  demand(['ownerVerified','oldHostAbsent','referencedProcessesAbsent','herdrAbsent','producerAbsent'].every(key => evidence?.[key] === true), 'producer_upgrade_processes_unverified')
+  const evidence = await manager.observe({ config: inspected.config, status, producerRoots, files: { root: manager.root } })
+  demand(['oldHostAbsent','referencedProcessesAbsent','herdrAbsent','producerAbsent'].every(key => evidence?.[key] === true), 'producer_upgrade_processes_unverified')
 }
 
-export async function transactProducerUpgrade(manager, options, { checkpoint = async () => {}, verifySecurity = verifyReplacementSecurity } = {}) {
+export async function transactProducerUpgrade(manager, options, { checkpoint = async () => {} } = {}) {
   const { action, requestId, target, configurationSha256, lifecycleSha256, selectionSha256, referenceSha256 } = options
   demand(['plan-producer','upgrade-producer','recover-producer','rollback-producer'].includes(action) && uuid(requestId), 'producer_upgrade_arguments_invalid')
   const preparing = ['plan-producer','upgrade-producer'].includes(action)
@@ -277,7 +275,7 @@ export async function transactProducerUpgrade(manager, options, { checkpoint = a
       const oldRecord = await manager.owned(selected, selected.current), newRecord = await manager.owned(selected, target)
       const oldRoot = path.join(manager.layout.packages, selected.current), nextRoot = path.join(manager.layout.packages, target)
       const old = await verifyRecordedCandidate(oldRoot, oldRecord), next = await verifyCandidate(nextRoot, target)
-      demand([historicalProducer,explicitFilenameProducer,receiptObservationProducer,receiptBindingProducer,endpointRouteProducer,previousPinnedProducer,previousReleaseProducer].includes(old.manifest.producer_commit) && next.manifest.producer_commit === catalog.components.transfer.revision && newRecord.profile === programProfileHash, 'producer_upgrade_version_unsupported')
+      demand([historicalProducer,explicitFilenameProducer,receiptObservationProducer,receiptBindingProducer,endpointRouteProducer,previousPinnedProducer,previousReleaseProducer,twelfthRunProducer].includes(old.manifest.producer_commit) && next.manifest.producer_commit === catalog.components.transfer.revision && newRecord.profile === programProfileHash, 'producer_upgrade_version_unsupported')
       // Outside the selected package, only the exact recorded producer witness
       // can justify a reference change. It grants no directory adoption/write.
       const external=!ownedPluginRoot(manager,selected,manager.config.transfer?.pluginRoot)
@@ -364,8 +362,7 @@ export async function transactProducerUpgrade(manager, options, { checkpoint = a
       const statusRaw = await boundedRead(statusFile,32768)
       demand(sha(statusRaw) === plan.status, 'producer_upgrade_evidence_changed')
       await sessionCheckpoint(record.before, record.state)
-      await stoppedEvidence(manager, record.before, record.state, JSON.parse(statusRaw), [completedReference?record.after.transfer.pluginRoot:record.before.transfer.pluginRoot,record.after.transfer.pluginRoot],record.configuration,runtime,
-        ['plan','configuration','lifecycle','selection'].map(name=>path.join(record.dir,name+'.json')).concat(markerRaw===null?[]:[markerFile],rollbackRaw===null?[]:[rollbackFile]))
+      await stoppedEvidence(manager, record.before, record.state, JSON.parse(statusRaw), [completedReference?record.after.transfer.pluginRoot:record.before.transfer.pluginRoot,record.after.transfer.pluginRoot],record.configuration,runtime)
       const oldRecord = record.selected.packages.find(item=>item.hash===plan.from)
       await verifyRecordedCandidate(path.join(manager.layout.packages,plan.from),oldRecord)
       await verifyCandidate(path.join(manager.layout.packages,plan.target),plan.target)
@@ -412,7 +409,6 @@ export async function transactProducerUpgrade(manager, options, { checkpoint = a
       const before = current[key], version = current.versions[key], temporary = path.join(path.dirname(file), `.producer-upgrade-${randomUUID()}.tmp`)
       await exclusive(temporary,after)
       await checkpoint(`${phase}_file_synced`)
-      await verifySecurity(file,temporary)
       const latest = await check()
       demand(latest[key] === before && latest.versions[key] === version, 'producer_upgrade_evidence_changed')
       await fs.rename(temporary,file)

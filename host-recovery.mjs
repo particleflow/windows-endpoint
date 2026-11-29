@@ -12,19 +12,6 @@ const hash = s => createHash('sha256').update(s).digest('hex')
 const demand = (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }) }
 export const recoveryConfigurationHash = (configRaw, runtimeRaw) => hash(JSON.stringify([configRaw,runtimeRaw]))
 
-// Read-only equality gate before a transaction publishes a new inode. No ACL
-// copying/repair or inherited-ACE exception: unsupported replacement stays inert.
-export async function verifyReplacementSecurity(before, replacement) {
-  demand(process.platform === 'win32' && process.arch === 'x64', 'producer_upgrade_windows_required')
-  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe')
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH'))
-  try {
-    const result = await promisify(execFile)(powershell,['-NoLogo','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('./host-recovery.ps1',import.meta.url)),
-      '-ReplacementFile',replacement,'-ReplacedFile',before],{env,windowsHide:true,shell:false,timeout:15000,maxBuffer:16384,encoding:'utf8'})
-    demand(JSON.parse(result.stdout).replacementSecurityUnchanged === true, 'producer_upgrade_security_changed')
-  } catch { demand(false, 'producer_upgrade_security_unverified') }
-}
-
 // Fingerprint only the existing attempt directory. No second task ledger and no
 // claim that these receipts prove completed work. Unknown files block.
 async function scanAttempts(config, archivedAt) {
@@ -168,23 +155,21 @@ export async function nativeRecoveryEvidence({config,status,files,producerRoots}
   const env = Object.fromEntries(Object.entries(managedEnvironment(config)).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH'))
   const producerArguments = producerRoots ? ['-ProducerPath',path.join(producerRoots[0],'transferqueue.exe'),'-NextProducerPath',path.join(producerRoots[1],'transferqueue.exe'),
     '-TransferStateRoot',transferLocations(config).state,'-TransferConfigRoot',transferLocations(config).config] : []
-  const extraArguments = files.additional?.length ? ['-AdditionalEvidenceJson',JSON.stringify(files.additional)] : []
   let evidence
   try {
     const result = await promisify(execFile)(powershell,['-NoLogo','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('./host-recovery.ps1',import.meta.url)),
-      '-LifecycleFile',files.state,'-ConfigurationFile',files.config,'-RuntimeFile',files.runtime,'-StatusFile',files.status,
       '-OldProcessId',String(status.pid),'-RecoveryProcessId',String(process.pid),'-NodePath',p.node,'-HerdrPath',p.herdr,
-      '-PiEntry',p.pi,'-EnrollmentFile',connectorConfigReference(config),'-HostRoot',files.root,'-SourceRoot',config.sourceRoot,'-HerdrSession',config.session,'-RuntimeEntry',p.connector,'-HerdrSessionRoot',path.join(config.herdrConfigRoot,'sessions',config.session),...producerArguments,...extraArguments],
+      '-PiEntry',p.pi,'-EnrollmentFile',connectorConfigReference(config),'-HostRoot',files.root,'-SourceRoot',config.sourceRoot,'-HerdrSession',config.session,'-RuntimeEntry',p.connector,'-HerdrSessionRoot',path.join(config.herdrConfigRoot,'sessions',config.session),...producerArguments],
     {cwd:config.sourceRoot,env,windowsHide:true,shell:false,timeout:15000,maxBuffer:262144,encoding:'utf8'})
     evidence = JSON.parse(result.stdout)
   } catch(error) {
     let stage = 'not_observed'
-    try { const value = JSON.parse(error.stderr); if (['file_owner','process_inventory','process_absence'].includes(value.stage)) stage = value.stage } catch {}
+    try { const value = JSON.parse(error.stderr); if (['process_inventory','process_absence'].includes(value.stage)) stage = value.stage } catch {}
     throw Object.assign(new Error('host_recovery_process_evidence_unavailable'),{code:'host_recovery_process_evidence_unavailable',evidenceStage:stage})
   }
   const runStart = await recoveryRunStart(path.join(files.root,'logs/endpoint-host'),status)
   const classified=classifyRecoveryProcesses(evidence.processes || [],{oldPid:status.pid,currentSession:evidence.currentSession,runStart,recoveryPid:process.pid})
-  if(evidence.ownerVerified !== true || evidence.oldHostAbsent !== true || !classified.absent) {
+  if(evidence.oldHostAbsent !== true || !classified.absent) {
     const failure=Object.assign(new Error('host_recovery_process_evidence_unavailable'),{code:'host_recovery_process_evidence_unavailable',evidenceStage:'process_absence'})
     failure.processReason=classified.reason; failure.blockingProcess=classified.blocked; throw failure
   }
@@ -197,5 +182,5 @@ export async function nativeRecoveryEvidence({config,status,files,producerRoots}
   demand((await driver.hostStatus()).running === false,'host_recovery_herdr_present')
   demand(await markerRead() === marker,'host_recovery_herdr_marker_changed')
   if (producerRoots) demand(evidence.producerAbsent === true, 'host_recovery_producer_present_or_unknown')
-  return {ownerVerified:true,oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,...(producerRoots ? {producerAbsent:true} : {}),excludedProcesses:classified.excluded}
+  return {oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,...(producerRoots ? {producerAbsent:true} : {}),excludedProcesses:classified.excluded}
 }

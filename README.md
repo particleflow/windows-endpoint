@@ -23,7 +23,9 @@ Schema 1/2 configuration remains readable for original history and bindings;
 launch requests and plans fail with `legacy_execution_retired`. No legacy
 connector launch or stale-lock recovery is available. This does not enable
 business-task upgrade handoff. It can explicitly reference the existing transfer
-plugin and queue; positive production TLS and file return remain unverified.
+plugin and queue. The endpoint checks the transfer configuration without
+requiring an upload credential file. Positive production TLS and file return
+remain unverified.
 The [historical-session diagnostic](docs/session-observation.md) can inspect saved
 layout counts and query an already running server without acquiring stop rights.
 Historical task restoration and external-process adoption remain unimplemented.
@@ -76,10 +78,11 @@ no Windows live handoff or automatic task replay is added.
 
 The finite consumer coalesces hints, honors producer deadlines and drains an
 invocation before shutdown. The current candidate source is Memoh
-`15f40f94b5e369be1fe63c355205cc3ff3c943c4` / plugin 0.10.1; CI builds it using its
+`cf9373bd764ca52574c799cede1d917d5a9290fa` / plugin 0.10.1; CI builds it using its
 unchanged source build script. The optional LAN policy is read from the same
-private Herdr plugin config root; `configure` reports its path without copying
-addresses into endpoint configuration or changing an existing queue binding.
+Herdr plugin config root. `configure` reports the policy path without copying
+addresses into endpoint configuration. Queued transfers use the current producer
+configuration and the upload token carried in each record.
 See the [candidate configuration instructions](packaging/README.md). The older artifact and PR56 history in
 [the original handoff](docs/transfer-integration-gap.md) are not current
 qualification evidence. No denied artifact is downloaded or substituted.

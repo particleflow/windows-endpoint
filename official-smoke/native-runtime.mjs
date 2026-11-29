@@ -46,7 +46,7 @@ const config = {
   transfer: { pluginRoot: path.join(candidate || bundle, 'transfer'), nasOrigin: 'https://127.0.0.1:1/api' },
   transferConfigDir: path.join(external, 'native-file/config'), transferStateDir: path.join(external, 'native-file/state'),
 }
-const transfer = transferLocations(config), credential = 'synthetic-native-runtime-empty-queue'
+const transfer = transferLocations(config)
 const piWork = path.join(sourceRoot, 'pi-reconnect'), piSessions = path.join(piWork, 'sessions'), piSession = randomBytes(32).toString('hex')
 const piArgs = [programPaths(config).pi, '--mode', 'json', '--provider', fixtureProvider, '--model', fixtureModel,
   '--session-dir', piSessions, '--session-id', piSession, '--tools', 'write', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-context-files']
@@ -57,7 +57,6 @@ const original = new Map([
   // actions from this exact producer manifest before checking enabled=false.
   [path.join(config.herdrConfigRoot, 'plugins.json'), JSON.stringify([{ plugin_id: 'memoh.delivery', name: 'Memoh delivery storage', enabled: false, version: catalog.components.transfer.version, plugin_root: transfer.root, manifest_path: path.join(transfer.root, 'herdr-plugin.toml') }])],
   [path.join(transfer.config, 'transfer.json'), JSON.stringify({ version: 1, origin: transfer.origin, source_root: config.sourceRoot })],
-  [path.join(transfer.config, 'device.credential'), credential],
   [path.join(config.piConfigDir, 'auth.json'), '{}'],
   [path.join(config.piConfigDir, 'models.json'), JSON.stringify(model.models)],
   [path.join(piWork, 'run-pi.cjs'), "process.env.PI_OFFLINE='1';\n" + piWorkloadWrapper(node, piArgs, piWork, config.piConfigDir)],
@@ -318,6 +317,7 @@ try {
   }
   await fs.unlink(queue); await transferRouteCLI('route_queue_probe', 'probe')
   const delivery = randomUUID(), job = { version:1, delivery_id:delivery, snapshot_id:delivery, bot_id:randomUUID(), operation_id:randomUUID(), locator_revision:'native-profile-v1', phase:'queued',
+    upload_token:`mtr_${'A'.repeat(43)}`,
     device_task:{user_id:randomUUID(),session_id:randomUUID(),target_id:randomUUID(),run_id:'fixture',attempt:randomBytes(16).toString('hex'),generation:randomBytes(16).toString('hex')},
     spec:{size_bytes:1,sha256:createHash('sha256').update('x').digest('hex'),mime:'text/plain'} }
   const enqueue = spawnSync(path.join(transfer.root,'transferqueue.exe'),['-action','enqueue-download'],{env:transferEnvironment(config),cwd:sourceRoot,input:JSON.stringify({job}),encoding:'utf8',timeout:30000})
@@ -340,17 +340,12 @@ try {
       downloadPeer.once('error', reject)
       downloadPeer.listen(0, loopback, resolve)
     }), 5000, 'download peer listen deadline')
-    const routeInput = path.join(root, 'private-transfer-route-fixture.json')
     const content = JSON.stringify({ version: 2, endpoint: {
       logical_origin: new URL(transfer.origin).origin,
       physical_origin: `http://${loopback}:${downloadPeer.address().port}`,
     } })
-    await fs.writeFile(routeInput, JSON.stringify({ root, items: [{ kind: 'file', path: routeFile, content }] }), { flag: 'wx' })
-    try {
-      const made = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', routeInput], { encoding: 'utf8', timeout: 30000, maxBuffer: 65536 })
-      assert.equal(made.status, 0, 'route_private_fixture_create')
-      routeCreated = true
-    } finally { await fs.rm(routeInput) }
+    await fs.writeFile(routeFile, content, { flag: 'wx' })
+    routeCreated = true
     assert.equal((await transferRouteCLI('route_summary_before_host', 'lifecycle-summary')).state,'due')
     assert.equal(requests.length, 0)
     downloadHost = launch('host',faultRoot)

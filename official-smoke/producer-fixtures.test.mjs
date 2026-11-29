@@ -7,16 +7,15 @@ import { spawnSync } from 'node:child_process'
 import { catalog, digest } from '../endpoint.mjs'
 import { testNames, fixturePlan, completedTests, completedAPIBaseCases, completedTaskAPIBaseCases, networkTests, downloadTests, cliDownloadTests, publicationMigrationTests, budgetTests, cliBudgetTests, registrationTests, cliRegistrationTests, verifyProducerBundle } from './producer-fixtures.mjs'
 
-const native = ['TestWindowsNativeActiveJournal', 'TestWindowsNativePublicationBucketBudget', 'TestWindowsNativePublicationMigrationProcessCrash', 'TestWindowsNativePublicationNewCase', 'TestWindowsNativeNewCore']
+const native = ['TestWindowsNativeActiveJournal', 'TestWindowsNativePublicationBucketBudget', 'TestWindowsNativePublicationMigrationProcessCrash', 'TestWindowsNativePublicationNewCase', 'TestWindowsNativeNewCore', 'TestWindowsConfigurationAcceptsInheritedUserAccess', 'TestLegacyHistoryFrameRoundTripAndRecovery']
 const cli = ['TestCLIPathChild', 'TestCLIPathTLSRestartAndLostResponses']
 const output = names => names.map(n => `=== RUN   ${n}\n--- PASS: ${n} (0.01s)`).join('\n') + '\nPASS\n'
 
-test('native network configuration coverage requires the three shared tests, without claiming Linux-only routing', () => {
-  assert.equal(networkTests.length, 3)
+test('native network configuration coverage requires the shared network and configuration-edit tests, without claiming Linux-only routing', () => {
+  assert.deepEqual(networkTests, ['TestHostNetworkPolicyKeepsOriginalQueueIdentity', 'TestHostNetworkPolicyValidation', 'TestHostNetworkPolicyRejectsProxyConflict', 'TestConfiguredQueueAdvancesAfterConfigurationEdit'])
   assert.deepEqual(completedTests(output(networkTests), networkTests), networkTests)
   assert.throws(() => completedTests(output(networkTests.slice(1)), networkTests))
   assert.throws(() => completedTests(output(networkTests).replace('--- PASS:', '--- SKIP:'), networkTests))
-  assert.ok(networkTests.every(name => name.startsWith('TestHostNetwork')))
 })
 
 test('default download and old publication recovery require the fixed producer cases without skips', () => {
@@ -38,7 +37,7 @@ test('budget coverage requires all five library tests and the actual CLI dispatc
 })
 
 test('registration coverage includes process interruption, source changes, receipt resume and actual finite CLI indexing', () => {
-  assert.equal(registrationTests.length, 4); assert.equal(cliRegistrationTests.length, 1)
+  assert.equal(registrationTests.length, 5); assert.ok(registrationTests.includes('TestProducerUploadsAndCommitsWithSelectionToken')); assert.equal(cliRegistrationTests.length, 1)
   for (const names of [registrationTests, cliRegistrationTests]) {
     assert.deepEqual(completedTests(output(names), names), names)
     assert.throws(() => completedTests(output(names.slice(1)), names))
@@ -52,8 +51,9 @@ test('binary inventory partitions exactly once and selects every original subtes
   assert.deepEqual(groups.flatMap(g => g.tests).sort(), [...native, ...cli].sort())
   for (const name of [...native, ...cli]) assert.equal(groups.filter(g => new RegExp(g.pattern).test(name)).length, 1)
   assert.ok(groups.every(g => !g.pattern.includes('/') && g.timeout === '5m'))
-  assert.deepEqual(groups.find(g => g.name === 'native-active-journal').tests, ['TestWindowsNativeActiveJournal'])
-  assert.deepEqual(testNames(native.join('\r\n') + '\r\n', 'TestWindowsNative'), native)
+  assert.deepEqual(groups.find(g => g.name === 'native-active-journal').tests, ['TestWindowsNativeActiveJournal', 'TestLegacyHistoryFrameRoundTripAndRecovery'])
+  assert.ok(groups.find(g => g.name === 'native-core').tests.includes('TestWindowsConfigurationAcceptsInheritedUserAccess'))
+  assert.deepEqual(testNames(native.join('\r\n') + '\r\n', 'Test(WindowsNative|WindowsConfigurationAcceptsInheritedUserAccess|LegacyHistoryFrameRoundTripAndRecovery)'), native)
 })
 test('empty, duplicate, malformed or unexpected test inventory cannot authorize a partial plan', () => {
   for (const raw of ['', native[0] + '\n' + native[0], 'PASS', 'TestWindowsNativeX|.*', 'TestUnrelated']) assert.throws(() => testNames(raw, 'TestWindowsNative'))

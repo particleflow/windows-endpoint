@@ -14,8 +14,8 @@ import {completedTests} from './producer-fixtures.mjs'
 
 const hash=raw=>createHash('sha256').update(raw).digest('hex')
 const need=(ok,code)=>{if(!ok)throw Error(code)}
-// Memoh@15f40f94 cmd/transferqueue/cli_path_test.go, canonical LF bytes.
-export const endpointFixtureSha256='4ac00f4ac2188bced673b4019d339f236da67e2b42378aad9d971e4c49780b00'
+// Pinned producer cmd/transferqueue/cli_path_test.go, canonical LF bytes.
+export const endpointFixtureSha256='12a6639a5e7bca620d3f82ab08b17e958a252702ce86548bdf5d7a95939e7ff3'
 export const endpointFixtureTest='TestCLIPathPhysicalEndpointEXERestart'
 const anchor='cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestCLIPathChild$") //nolint:gosec // Current test executable, fixed arguments; no shell.'
 const replacement='cmd := exec.CommandContext(t.Context(), os.Getenv("ENDPOINT_RECEIPT_EXE"), "-action", action, "-delivery", id) //nolint:gosec // Verified production EXE; synthetic original task only.\n\t\t_ = bin'
@@ -56,7 +56,7 @@ export function replaceEndpointFixture(source){
   replace('write(certPath, server.Certificate().Raw)','write(certPath, []byte("unused by production EXE"))')
   text=replaceEndpointChild(text)
   replace('t.Fatal("source changed")\n\t}\n}',
-    't.Fatal("source changed")\n\t}\n\toriginalSettings, err := os.ReadFile(filepath.Join(config, "transfer.json"))\n\tif err != nil || !bytes.Equal(originalSettings, settings) { t.Fatal("logical origin or HostBinding bytes changed") }\n\tt.Log("formal_endpoint_original_bytes=7 create=1 complete=1 commit=1 resolve=1 fresh_process_per_command=true")\n}')
+    't.Fatal("source changed")\n\t}\n\toriginalSettings, err := os.ReadFile(filepath.Join(config, "transfer.json"))\n\tif err != nil || !bytes.Equal(originalSettings, settings) { t.Fatal("transfer configuration bytes changed") }\n\tt.Log("formal_endpoint_original_bytes=7 create=1 complete=1 commit=1 resolve=1 fresh_process_per_command=true")\n}')
   return text
 }
 export function fixtureArguments(args){
@@ -75,7 +75,7 @@ export async function verifyFormalEndpoint(candidate,summaryFile,source,go){
   const summary=JSON.parse(await boundedRead(summaryFile,65536))
   const {manifest}=await verifyCandidate(candidate,summary.manifest_sha256)
   need(summary.source_commit===manifest.source_commit&&summary.producer_commit===manifest.producer_commit,'formal_endpoint_summary_mismatch')
-  need(manifest.producer_commit==='15f40f94b5e369be1fe63c355205cc3ff3c943c4'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
+  need(manifest.producer_commit==='cf9373bd764ca52574c799cede1d917d5a9290fa'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
   await validateDirectory(source)
   const run=promisify(execFile)
   const ref=await run('git',['-C',source,'rev-parse','HEAD'],{encoding:'utf8',timeout:15000,windowsHide:true,shell:false})

@@ -26,7 +26,7 @@ registry. Existing `endpoint.json` remains the sole reference configuration.
 | Herdr plugin state | `herdrStateRoot`, e.g. `data/herdr` |
 | Pi profile (including its existing native auth boundary) | `piConfigDir`, e.g. `data/pi` from the existing layout template |
 | Runtime enrollment | `connector.enrollmentFile`, e.g. `config/runtime/enrollment.json` |
-| File principal config / queue | Existing `transferConfigDir` / `transferStateDir` pair, otherwise original Herdr-derived locations |
+| Transfer configuration / queue | Existing `transferConfigDir` / `transferStateDir` pair, otherwise original Herdr-derived locations |
 | Logs | `logs/endpoint-host/<run UUID>.jsonl`; limit is per run, not total retention |
 | Working files / task archives | User-selected `sourceRoot`; archives currently remain under `.memoh-computer/sessions` and `attempts` there |
 | User-owned prerequisites | Existing `programs` references; official installers/updaters retain ownership |

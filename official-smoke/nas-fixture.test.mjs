@@ -13,7 +13,7 @@ async function setup(t) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)) })
   const prefix = '/internal/computer-transfers/operation-one/delivery-one'
   const media = `${prefix}/bots/bot-one/media`, association = `${prefix}/internal/computer-deliveries/operation-one/delivery-one`
-  const request = (url, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${url}`, { ...options, headers: { Authorization: 'Memoh-Transfer synthetic-cli-device', ...options.headers } })
+  const request = (url, options = {}) => fetch(`http://127.0.0.1:${server.address().port}${url}`, { ...options, headers: { Authorization: `Memoh-Transfer mtr_${'A'.repeat(43)}`, 'Memoh-Transfer-Context': 'fixture-context', ...options.headers } })
   return { fixture, request, media, association }
 }
 test('NAS fixture requires exact bytes and resolves a lost committed response without a second mutation', async t => {
@@ -36,9 +36,11 @@ test('NAS fixture requires exact bytes and resolves a lost committed response wi
   assert.equal((await request(`${association}/commit`, { method: 'POST', body })).status, 400)
   assert.equal(fixture.stats.commits, 1)
 })
-test('NAS fixture rejects foreign identity, wrong namespace, and mutated declaration before admission', async t => {
+test('NAS fixture rejects malformed transfer headers, wrong namespace, and mutated declaration before admission', async t => {
   const { fixture, request, media } = await setup(t)
   assert.equal((await request(`${media}/limits`, { headers: { Authorization: 'different-fixture' } })).status, 403)
+  assert.equal((await request(`${media}/limits`, { headers: { Authorization: `Memoh-Transfer mtr_${'A'.repeat(42)}` } })).status, 403)
+  assert.equal((await request(`${media}/limits`, { headers: { 'Memoh-Transfer-Context': '' } })).status, 403)
   assert.equal((await request(`${media}/limits?unrecognized=true`)).status, 400)
   assert.equal((await request(`${media}/uploads`, { method: 'POST', body: JSON.stringify({ size_bytes: 7, sha256: hash('changed'), mime: 'text/plain' }) })).status, 400)
   assert.equal(fixture.stats.creates, 0); assert.equal(fixture.snapshot().receipt, undefined)

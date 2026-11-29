@@ -344,11 +344,8 @@ export async function validateTransferConfiguration(config) {
   const file = path.join(locations.config, 'transfer.json')
   const cfg = await readJSON(file, 8192)
   keys(cfg, ['version', 'origin', 'source_root'])
-  // Exact configured spelling is intentional: even equivalent URLs must not
-  // silently change the producer's existing raw-byte binding or queue owner.
+  // endpoint.json and transfer.json must agree on the server address and task root.
   requireThat(cfg.version === 1 && cfg.origin === locations.origin && samePath(cfg.source_root, config.sourceRoot), 'transfer_configuration_mismatch')
-  try { requireThat((await regular(path.join(locations.config, 'device.credential'))).size > 0, 'transfer_credential_missing') }
-  catch (error) { if (error.code === 'ENOENT') throw new EndpointError('transfer_credential_missing'); throw error }
 }
 
 export function transferEnvironment(config, inherited = process.env) {

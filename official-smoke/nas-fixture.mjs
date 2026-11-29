@@ -21,7 +21,8 @@ export function transferFixture(plan, deliveryId, payload) {
   const json = (res, value, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)) }
   const handler = async (req, res) => {
     stats.requests++
-    if (req.headers.authorization !== 'Memoh-Transfer synthetic-cli-device') { json(res, {}, 403); return }
+    if (!/^Memoh-Transfer mtr_[A-Za-z0-9_-]{43}$/.test(req.headers.authorization ?? '') ||
+        !req.headers['memoh-transfer-context']?.trim()) { json(res, {}, 403); return }
     try {
       if (req.method === 'GET' && req.url === `${media}/limits`) return json(res, { max_upload_bytes: 1024, chunk_max_bytes: 4, resumable_enabled: true })
       if (req.method === 'POST' && req.url === `${media}/uploads`) {

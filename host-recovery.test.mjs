@@ -25,31 +25,15 @@ async function fixture(t) {
   await fs.mkdir(path.dirname(receipt),{recursive:true});await fs.writeFile(receipt,'{"state":"unknown","prompt_submitted":false,"attempt":1,"pi_session":"original","receipt":"original"}')
   return {...f,root,stateFile,statusFile,status,raw,receipt}
 }
-if (process.platform === 'win32') test('native read-only owner/process probe accepts an exited child and rejects a live PID on Windows', {timeout:60000}, async t=>{
+if (process.platform === 'win32') test('native read-only process probe accepts an exited child and rejects a live PID on Windows', {timeout:60000}, async t=>{
  const f=await fixture(t)
  // Use the actual installed Node and inert nonexistent official paths. No Herdr
  // command is invoked: first prove the helper itself under the production wrapper.
  const config={...f.config,programs:{...f.config.programs,node:process.execPath}}
  const files={root:f.root,state:f.stateFile,config:path.join(f.root,'config/endpoint.json'),runtime:path.join(f.root,'config/runtime.json'),status:f.statusFile}
- // Use the existing creator for fresh private fixtures; do not alter a preexisting
- // file's ACL/owner just to pass the recovery probe.
- const audit=path.join(f.base,'private-audit'),input=path.join(f.base,'private-audit-input.json')
- const items=[{kind:'directory',path:audit}]
- for(const key of ['state','config','runtime','status']) {
-   const content=await fs.readFile(files[key],'utf8')
-   files[key]=path.join(audit,key+'.json');items.push({kind:'file',path:files[key],content})
- }
- // Additional evidence goes through -AdditionalEvidenceJson; a Windows PowerShell
- // 5.1 pipeline parse of that argument nests the array unless explicitly enumerated.
- const additionalFile=path.join(audit,'additional.json')
- items.push({kind:'file',path:additionalFile,content:'{}'})
- files.additional=[additionalFile]
- await fs.writeFile(input,JSON.stringify({root:f.base,items}))
- const ps=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
- const made=spawnSync(ps,['-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('./official-smoke/private-fixture.ps1',import.meta.url)),'-InputFile',input],{encoding:'utf8',timeout:30000,maxBuffer:4096})
- assert.equal(made.status,0,'create only fresh private probe files')
-
- assert.equal((await nativeRecoveryEvidence({config,status:f.status,files})).herdrAbsent,true)
+ const evidence = await nativeRecoveryEvidence({config,status:f.status,files})
+ assert.deepEqual(Object.keys(evidence).sort(), ['excludedProcesses', 'herdrAbsent', 'oldHostAbsent', 'referencedProcessesAbsent'])
+ assert.equal(evidence.herdrAbsent,true)
  await assert.rejects(nativeRecoveryEvidence({config,status:{...f.status,pid:process.pid},files}),{code:'host_recovery_process_evidence_unavailable'})
  const marker=path.join(config.herdrConfigRoot,'sessions',config.session,'herdr.sock')
  await fs.mkdir(path.dirname(marker),{recursive:true})

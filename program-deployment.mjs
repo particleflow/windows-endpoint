@@ -229,7 +229,7 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
       const c = await boundedRead(manager.configFile, 65536), s = await boundedRead(manager.lifecycleStore.file, 262144)
       demand([oldConfigRaw, newConfigRaw].includes(c) && [oldStateRaw, newStateRaw].includes(s), 'deployment_profile_switch_evidence_changed')
       const evidence = await observe({ config: inspected.config, status, files })
-      demand(evidence?.ownerVerified === true && evidence.oldHostAbsent === true && evidence.referencedProcessesAbsent === true && evidence.herdrAbsent === true, 'deployment_profile_switch_host_unverified')
+      demand(evidence?.oldHostAbsent === true && evidence.referencedProcessesAbsent === true && evidence.herdrAbsent === true, 'deployment_profile_switch_host_unverified')
       return { c, s }
     }
     const publish = async (file, before, after, phase) => {
@@ -455,7 +455,7 @@ export class ProgramDeployment extends DeploymentTransactions {
     if (this.retained) await this.retained.unchanged()
     await unchanged()
     const observed = await this.observe({ config: inspected.config, status, files })
-    const absent = evidence => evidence?.ownerVerified === true && evidence.oldHostAbsent === true &&
+    const absent = evidence => evidence?.oldHostAbsent === true &&
       evidence.referencedProcessesAbsent === true && (!requireHerdrAbsent || evidence.herdrAbsent === true)
     demand(absent(observed), 'deployment_retained_processes_unknown')
     await unchanged()

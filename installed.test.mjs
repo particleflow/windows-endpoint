@@ -331,7 +331,6 @@ async function installedTransferFixture(t, native = true) {
   const proofFile = path.join(locations.root, 'SHA256SUMS.json')
   await fs.writeFile(proofFile, JSON.stringify(proof))
   await f.write(path.join(locations.config, 'transfer.json'), JSON.stringify({ version: 1, origin: locations.origin, source_root: f.config.sourceRoot }))
-  await f.write(path.join(locations.config, 'device.credential'), 'SYNTHETIC UNREAD')
   const registryFile = path.join(f.config.herdrConfigRoot, 'plugins.json')
   const registry = [{ plugin_id: 'memoh.delivery', enabled: true, version: catalog.components.transfer.version, plugin_root: locations.root, manifest_path: path.join(locations.root, 'herdr-plugin.toml') }]
   await f.write(registryFile, JSON.stringify(registry))
@@ -341,7 +340,7 @@ test('native connector configuration retains original transfer roots, raw API bi
   const f = await installedTransferFixture(t, true)
   const journal = path.join(f.locations.state, 'original-queue-evidence')
   await fs.writeFile(journal, 'ORIGINAL TASK RECEIPT OFFSET')
-  const files = [journal, path.join(f.locations.config, 'transfer.json'), path.join(f.locations.config, 'device.credential'), f.registryFile]
+  const files = [journal, path.join(f.locations.config, 'transfer.json'), f.registryFile]
   const before = await Promise.all(files.map(file => fs.readFile(file)))
   const legacy = { ...f.config, schema: 2, agenvoConfigDir: path.join(f.base, 'configuration/agenvo') }
   delete legacy.connector
@@ -384,18 +383,15 @@ test('native direct-CLI directory pair rejects partial, unbound, overlapping and
   assert.throws(() => validateConfig({ ...valid, transferConfigDir: path.dirname(f.config.connector.enrollmentFile) }), { code: 'connector_enrollment_overlap' })
 })
 
-test('native direct-CLI driver fixes one explicit directory pair and never falls back to the old credential or queue', async t => {
+test('native direct-CLI driver fixes one explicit directory pair and accepts the selected configuration without falling back to the old queue', async t => {
   const f = await installedTransferFixture(t, true), oldQueue = path.join(f.locations.state, 'retained-original-queue')
   await fs.writeFile(oldQueue, 'OLD TASK RECEIPT OFFSET')
-  const oldFiles = [oldQueue, path.join(f.locations.config, 'transfer.json'), path.join(f.locations.config, 'device.credential'), f.registryFile]
+  const oldFiles = [oldQueue, path.join(f.locations.config, 'transfer.json'), f.registryFile]
   const before = await Promise.all(oldFiles.map(file => fs.readFile(file)))
   const selected = { ...f.config, transferConfigDir: path.join(f.base, 'native-file-config'), transferStateDir: path.join(f.base, 'native-file-state') }
   validateConfig(selected)
   await fs.mkdir(selected.transferConfigDir); await fs.mkdir(selected.transferStateDir)
   await f.write(path.join(selected.transferConfigDir, 'transfer.json'), JSON.stringify({ version: 1, origin: f.locations.origin, source_root: f.config.sourceRoot }))
-  // An old credential exists, but the chosen pair must fail until its own input exists.
-  await assert.rejects(validateTransferConfiguration(selected), { code: 'transfer_credential_missing' })
-  await f.write(path.join(selected.transferConfigDir, 'device.credential'), 'SYNTHETIC SELECTED CREDENTIAL; NOT AUTHENTICATED')
   await validateTransferConfiguration(selected)
   const driver = new NativeTransferDriver(selected, { inheritedEnvironment: { HERDR_PLUGIN_CONFIG_DIR: f.locations.config, HERDR_PLUGIN_STATE_DIR: f.locations.state } })
   const pair = { config: selected.transferConfigDir, state: selected.transferStateDir }
@@ -472,7 +468,7 @@ test('default native transfer references require their original enabled matching
 test('native doctor separates locally checked original transfer references from the unverified native file principal mapping', async t => {
   const f = await installedTransferFixture(t, true), journal = path.join(f.locations.state, 'original-queue-evidence')
   await fs.writeFile(journal, 'ORIGINAL TASK RECEIPT OFFSET')
-  const files = [journal, path.join(f.locations.config, 'transfer.json'), path.join(f.locations.config, 'device.credential'), f.registryFile, f.config.connector.enrollmentFile]
+  const files = [journal, path.join(f.locations.config, 'transfer.json'), f.registryFile, f.config.connector.enrollmentFile]
   const before = await Promise.all(files.map(file => fs.readFile(file)))
   const observe = async () => ({ state: 'not_running', ownership: 'not_acquired', stopAuthority: false, serverIdentity: 'not_verified' })
   const result = await installedDoctor(f.config, null, { run: f.run, observe })
@@ -480,15 +476,11 @@ test('native doctor separates locally checked original transfer references from 
   assert.deepEqual(result.checks.filter(c => c.check === 'native_control_file_principal_mapping'), [
     { check: 'native_control_file_principal_mapping', state: 'blocked', code: 'native_file_principal_mapping_unverified' },
   ])
-  assert.equal(result.transfer, 'existing_reference_checked; original_file_credential_retained; native_control_file_principal_mapping_unverified')
+  assert.equal(result.transfer, 'existing_reference_checked; native_control_file_principal_mapping_unverified')
   assert.equal(result.ready, false); assert.equal(result.credentialsRead, false)
   const runtime = await createExplicitRuntime({ config: f.config, stateDirectory: path.join(f.base, 'endpoint'), request: { schema: 2, mode: 'existing-installations', transfer: 'existing-queue' } })
   assert.equal(runtime.transfer.state, 'stopped'); assert.equal(runtime.driver.children.size, 0)
   assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file))), before)
-  await fs.unlink(path.join(f.locations.config, 'device.credential'))
-  const missing = await installedDoctor(f.config, null, { run: f.run, observe })
-  assert.ok(missing.checks.some(c => c.check === 'installation_preflight' && c.code === 'transfer_credential_missing'))
-  assert.ok(missing.checks.some(c => c.code === 'native_file_principal_mapping_unverified'))
 })
 test('native control-only diagnostic does not invent a file-principal gate', async t => {
   const f = await nativeInstalledFixture(t)
@@ -525,12 +517,9 @@ test('external producer reference rejects source, architecture, duplicate receip
   await fs.appendFile(path.join(f.locations.root, 'transferqueue.exe'), 'CHANGED')
   await assert.rejects(inspectInstalledTransfer(f.config), { code: 'transfer_payload_changed' })
 })
-test('missing producer input and changed plugin registration fail before any work', async t => {
-  const f = await installedTransferFixture(t), credential = path.join(f.locations.config, 'device.credential')
-  await fs.rm(credential)
-  await assert.rejects(inspectInstalledTransfer(f.config), { code: 'transfer_credential_missing' })
-  await fs.writeFile(credential, 'SYNTHETIC')
-  const checked = await inspectInstalledTransfer(f.config)
+test('producer inspection accepts a config without a credential file and rejects changed plugin registration', async t => {
+  const f = await installedTransferFixture(t)
+  await inspectInstalledTransfer(f.config)
   await fs.writeFile(f.registryFile, JSON.stringify([{ ...f.registry[0], plugin_root: f.base }]))
   await assert.rejects(inspectInstalledTransfer(f.config), { code: 'runtime_transfer_mapping_invalid' })
   assert.equal(f.calls.length, 0)

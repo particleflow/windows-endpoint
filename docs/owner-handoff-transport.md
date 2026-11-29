@@ -2,7 +2,7 @@
 
 The current control path is the official Memoh Runtime and its authenticated
 native Herdr executor. Windows does not obtain an owner identity or a stop grant
-from local JSON, a cached PID, labels, or a file-transfer credential. The task
+from local JSON, a cached PID, labels, or file-transfer authorization. The task
 owner must retain the original operation, target, configuration and native
 process-generation evidence. A missing response remains unknown.
 
