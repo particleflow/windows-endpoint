@@ -403,7 +403,9 @@ if (process.platform === 'win32') test('invariant: host retries status publicati
   const restore = () => {
     if (restored) return
     acl("$acl.SetSecurityDescriptorSddlForm($env:SAVED_DACL,'Access');Set-Acl -LiteralPath $dir -AclObject $acl", saved)
-    assert.equal(acl("$acl.GetSecurityDescriptorSddlForm('Access')"), saved)
+    // Restoring the DACL can normalize its control flags without changing the ACEs.
+    const accessEntries = sddl => sddl.match(/\(.*$/)?.[0] ?? ''
+    assert.equal(accessEntries(acl("$acl.GetSecurityDescriptorSddlForm('Access')")), accessEntries(saved))
     restored = true
   }
   t.after(restore)

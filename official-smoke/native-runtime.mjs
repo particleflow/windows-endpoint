@@ -309,7 +309,14 @@ try {
   assert.equal((await transferFault(host)).transfer.attention,fault.transfer.attention)
   assert.equal(await host.stop(),0)
   assert.equal(await fs.readFile(queue,'utf8'),'SYNTHETIC QUEUE FAULT')
-  await fs.unlink(queue); await transferCLI('probe')
+  const transferRouteCLI = async (step, action) => {
+    try { return await transferCLI(action) }
+    catch (error) {
+      const stdout = typeof error.stdout === 'string' ? error.stdout.trim() : ''
+      throw Object.assign(new Error(`${step}: ${stdout || 'no producer stdout'}`), { code: step })
+    }
+  }
+  await fs.unlink(queue); await transferRouteCLI('route_queue_probe', 'probe')
   const delivery = randomUUID(), job = { version:1, delivery_id:delivery, snapshot_id:delivery, bot_id:randomUUID(), operation_id:randomUUID(), locator_revision:'native-profile-v1', phase:'queued',
     device_task:{user_id:randomUUID(),session_id:randomUUID(),target_id:randomUUID(),run_id:'fixture',attempt:randomBytes(16).toString('hex'),generation:randomBytes(16).toString('hex')},
     spec:{size_bytes:1,sha256:createHash('sha256').update('x').digest('hex'),mime:'text/plain'} }
@@ -333,18 +340,24 @@ try {
       downloadPeer.once('error', reject)
       downloadPeer.listen(0, loopback, resolve)
     }), 5000, 'download peer listen deadline')
-    await fs.writeFile(routeFile, JSON.stringify({ version: 2, endpoint: {
+    const routeInput = path.join(root, 'private-transfer-route-fixture.json')
+    const content = JSON.stringify({ version: 2, endpoint: {
       logical_origin: new URL(transfer.origin).origin,
       physical_origin: `http://${loopback}:${downloadPeer.address().port}`,
-    } }), { flag: 'wx' })
-    routeCreated = true
-    assert.equal((await transferCLI('lifecycle-summary')).state,'due')
+    } })
+    await fs.writeFile(routeInput, JSON.stringify({ root, items: [{ kind: 'file', path: routeFile, content }] }), { flag: 'wx' })
+    try {
+      const made = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', routeInput], { encoding: 'utf8', timeout: 30000, maxBuffer: 65536 })
+      assert.equal(made.status, 0, 'route_private_fixture_create')
+      routeCreated = true
+    } finally { await fs.rm(routeInput) }
+    assert.equal((await transferRouteCLI('route_summary_before_host', 'lifecycle-summary')).state,'due')
     assert.equal(requests.length, 0)
     downloadHost = launch('host',faultRoot)
     // The common host observation budget covers startup and the first transfer tick.
     const onlineWithAdvance = await downloadHost.until(s => s.phase === 'running' && s.connection === 'online_snapshot' && s.transfer?.active && requests.length > 0)
     assert.notEqual(onlineWithAdvance.runId, fault.runId)
-    assert.deepEqual(requests, [{ method: 'GET', url: `/api/bots/${job.bot_id}/media/limits` }])
+    assert.deepEqual(requests, [{ method: 'GET', url: `/api/internal/computer-transfers/${job.operation_id}/${job.delivery_id}/bots/${job.bot_id}/media/limits` }])
 
     const firstAfterStatus = downloadHost.states.length
     downloadHost.child.stdin.write('{"action":"status"}\n')
@@ -356,7 +369,7 @@ try {
     releaseResponse()
     assert.equal(await stopped, 0)
 
-    const waiting = await transferCLI('lifecycle-summary')
+    const waiting = await transferRouteCLI('route_summary_after_retry', 'lifecycle-summary')
     assert.equal(waiting.state, 'waiting')
     assert.equal(waiting.error_class, 'transient')
     assert.ok(Date.parse(waiting.next_due_at) >= earliestRetryAt)
