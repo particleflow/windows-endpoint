@@ -45,7 +45,7 @@
     "transfer": {
       "version": "0.10.1",
       "source": "https://github.com/particleflow/Memoh",
-      "revision": "cf9373bd764ca52574c799cede1d917d5a9290fa",
+      "revision": "d28434e231621efe340342c81102fdb36ca89041",
       "entry": "transfer/transferqueue.exe"
     }
   },

@@ -42,7 +42,7 @@ manifest, assertion, synchronization or original `verify-fixtures.ps1` is edited
 That original verifier remains hash-checked; its aggregate invocation is replaced
 only in this downstream job.
 
-The current source pin is `cf9373bd764ca52574c799cede1d917d5a9290fa`.
+The current source pin is `d28434e231621efe340342c81102fdb36ca89041`.
 Its three API-base top-level tests are outside those two historical selections.
 The same packaged test executable runs `TestAPIBaseContractVectors` separately
 from the fixed source's `internal/transferclient` directory. That test reads its own

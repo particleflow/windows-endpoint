@@ -7,7 +7,7 @@ against the NAS. The c036 artifact is unchanged and does not contain this code.
 ## Version and ownership boundary
 
 New candidates and new staging retain the exact `dependencies.json` producer
-pin `cf9373bd764ca52574c799cede1d917d5a9290fa`. Read-only verification of an
+pin `d28434e231621efe340342c81102fdb36ca89041`. Read-only verification of an
 already-recorded package additionally accepts only these native historical pairs:
 
 | Program source | Producer source | Purpose |
@@ -27,7 +27,7 @@ arbitrary old revisions, an invented profile or a substituted producer. Legacy
 schema 1/2 execution remains retired. Historical task records remain readable.
 The bbdb pairs were added on 2026-11-04 because that generation is already
 installed on the production host and was absent from this list; recording them
-does not widen staging, which stays pinned to `cf9373bd`.
+does not widen staging, which stays pinned to `d28434e2`.
 
 The bbdb producer preserves original queue/receipt/root identities but can retain
 diagnostic retry counters above 12. Old Go readers reject those records even

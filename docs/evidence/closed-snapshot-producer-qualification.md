@@ -1,6 +1,6 @@
 # Retained snapshot consumer and producer qualification
 
-The current producer pin is `cf9373bd764ca52574c799cede1d917d5a9290fa`.
+The current producer pin is `d28434e231621efe340342c81102fdb36ca89041`.
 
 The consumer source `3c970163feeb949a3d5b73af590f6ca1116bc3fd` is locally
 cherry-picked onto retirement head `c221aedfb600249ca2f8547a036c5b21019943ba`

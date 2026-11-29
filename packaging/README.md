@@ -152,7 +152,7 @@ into endpoint.json. Explicit IPs are tried in order; only TCP connection failure
 back to the original authority's IPv6. Certificate/auth failures never select
 another route. An invalid policy or conflicting proxy fails visibly.
 
-This candidate pins producer cf9373bd764ca52574c799cede1d917d5a9290fa, plugin
+This candidate pins producer d28434e231621efe340342c81102fdb36ca89041, plugin
 0.10.1. It retains explicit future result filenames such as `result.png`;
 Server declarations must follow installation of a compatible producer. It does
 not automatically repair, rename, regenerate or upload a completed result with an old declaration.

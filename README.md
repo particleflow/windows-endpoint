@@ -78,7 +78,7 @@ no Windows live handoff or automatic task replay is added.
 
 The finite consumer coalesces hints, honors producer deadlines and drains an
 invocation before shutdown. The current candidate source is Memoh
-`cf9373bd764ca52574c799cede1d917d5a9290fa` / plugin 0.10.1; CI builds it using its
+`d28434e231621efe340342c81102fdb36ca89041` / plugin 0.10.1; CI builds it using its
 unchanged source build script. The optional LAN policy is read from the same
 Herdr plugin config root. `configure` reports the policy path without copying
 addresses into endpoint configuration. Queued transfers use the current producer

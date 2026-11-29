@@ -75,7 +75,7 @@ export async function verifyFormalEndpoint(candidate,summaryFile,source,go){
   const summary=JSON.parse(await boundedRead(summaryFile,65536))
   const {manifest}=await verifyCandidate(candidate,summary.manifest_sha256)
   need(summary.source_commit===manifest.source_commit&&summary.producer_commit===manifest.producer_commit,'formal_endpoint_summary_mismatch')
-  need(manifest.producer_commit==='cf9373bd764ca52574c799cede1d917d5a9290fa'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
+  need(manifest.producer_commit==='d28434e231621efe340342c81102fdb36ca89041'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
   await validateDirectory(source)
   const run=promisify(execFile)
   const ref=await run('git',['-C',source,'rev-parse','HEAD'],{encoding:'utf8',timeout:15000,windowsHide:true,shell:false})

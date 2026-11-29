@@ -7,7 +7,7 @@ the evidence checks and bounded driver; they are not positive TLS acceptance.
 
 ## Recorded candidates
 
-The current producer pin is `cf9373bd764ca52574c799cede1d917d5a9290fa`.
+The current producer pin is `d28434e231621efe340342c81102fdb36ca89041`.
 The recorded runs used published producer
 `15f40f94b5e369be1fe63c355205cc3ff3c943c4`. Those runs used their respective candidate summary manifest hashes.
 The prior already-built candidate remains recorded separately, from source

@@ -31,7 +31,7 @@ test('actual 6ddf61d legacy JSON never becomes a lifecycle summary by inference'
     { state: 'idle' },
     { state: 'pending_or_unavailable' },
     { state: 'busy' },
-    { storage: 'available', device_configuration: 'required', profile: 'native-profile-v1' },
+    { storage: 'available', profile: 'native-profile-v1' },
   ]) assert.throws(() => parse(output), { code: 'transfer_lifecycle_contract_missing' })
 })
 

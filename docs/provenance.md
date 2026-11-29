@@ -61,7 +61,7 @@ redistributed by this repository. See [scope and limits](explicit-runtime.md).
 
 `test-support/api-base-v3.json` is the byte-identical shared syntax-vector file
 from Memoh `internal/transferclient/testdata/api-base-v3.json` at the current
-producer pin `cf9373bd764ca52574c799cede1d917d5a9290fa`, under the retained
+producer pin `d28434e231621efe340342c81102fdb36ca89041`, under the retained
 AGPL-3.0 license. Only those 38 data vectors are imported; no Go implementation
 is copied. With `memoh.file-api-base.v3`, HTTP and HTTPS are accepted for every
 host: there is no private-network or loopback classification and no `.invalid`
@@ -84,7 +84,7 @@ pin update alone does not establish a safe live component upgrade or production
 qualification.
 
 The current retained-snapshot candidate instead selects producer
-`cf9373bd764ca52574c799cede1d917d5a9290fa`, with additional producer/CLI changes.
+`d28434e231621efe340342c81102fdb36ca89041`, with additional producer/CLI changes.
 The historical four-file closure above does not describe that source. Its exact
 strict-TLS build, Windows executable inventory and new upstream Go/CLI cases
 require qualification for the current pin. The [qualification record](evidence/closed-snapshot-producer-qualification.md) documents prior packaging runs.

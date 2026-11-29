@@ -31,6 +31,7 @@ const enrollmentRoot = path.join(enrollmentParent, `endpoint-native-enrollment-$
 const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
 const endpoint = path.join(candidate || path.dirname(fileURLToPath(new URL('../endpoint.mjs', import.meta.url))), 'endpoint.mjs')
 const key = `mrk_${'c'.repeat(64)}`, teamId = randomUUID(), runtimeId = randomUUID()
+const uploadToken = `mtr_${'A'.repeat(43)}`
 const { default: WebSocket } = await import(pathToFileURL(path.join(bundle, 'node_modules/ws/index.js')))
 const sourceRoot = path.join(external, 'work')
 assert.notEqual(sourceRoot, await fs.realpath(os.homedir()), 'project root must not be the user home')
@@ -161,7 +162,7 @@ function launch(command = 'host', runRoot = hostRoot) {
   const child = spawn(node, [endpoint, command, 'run', '--root', runRoot], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   let buffer = '', bytes = 0, closed = false, stopSent = false, invalidOutput = false, secretLeaked = false
   const states = [], done = new Promise(resolve => child.once('close', code => { closed = true; resolve(code) }))
-  const inspect = chunk => { bytes += chunk.length; if ([key, credential].some(secret => chunk.toString().includes(secret))) secretLeaked = true }
+  const inspect = chunk => { bytes += chunk.length; if ([key, uploadToken].some(secret => chunk.toString().includes(secret))) secretLeaked = true }
   child.stderr.on('data', inspect)
   child.stdout.on('data', chunk => {
     inspect(chunk); buffer += chunk
@@ -261,7 +262,7 @@ try {
   // this fresh empty queue; neither action admits work or sends a NAS request.
   assert.equal((await stage('transfer_inventory_preflight', () => inspectInstalledTransfer(config))).source, catalog.components.transfer.revision)
   await stage('empty_queue_initialize', async () => {
-    assert.deepEqual(await transferCLI('probe'), { storage: 'available', device_configuration: 'required', profile: 'native-profile-v1' })
+    assert.deepEqual(await transferCLI('probe'), { storage: 'available', profile: 'native-profile-v1' })
     assert.deepEqual(await transferCLI('lifecycle-summary'), emptyQueue)
   })
   const matrixDir = path.join(hostRoot,'data/endpoint'), matrixJournal = path.join(matrixDir,'lifecycle.json')
@@ -317,7 +318,7 @@ try {
   }
   await fs.unlink(queue); await transferRouteCLI('route_queue_probe', 'probe')
   const delivery = randomUUID(), job = { version:1, delivery_id:delivery, snapshot_id:delivery, bot_id:randomUUID(), operation_id:randomUUID(), locator_revision:'native-profile-v1', phase:'queued',
-    upload_token:`mtr_${'A'.repeat(43)}`,
+    upload_token:uploadToken,
     device_task:{user_id:randomUUID(),session_id:randomUUID(),target_id:randomUUID(),run_id:'fixture',attempt:randomBytes(16).toString('hex'),generation:randomBytes(16).toString('hex')},
     spec:{size_bytes:1,sha256:createHash('sha256').update('x').digest('hex'),mime:'text/plain'} }
   const enqueue = spawnSync(path.join(transfer.root,'transferqueue.exe'),['-action','enqueue-download'],{env:transferEnvironment(config),cwd:sourceRoot,input:JSON.stringify({job}),encoding:'utf8',timeout:30000})
