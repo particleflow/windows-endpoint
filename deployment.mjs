@@ -39,7 +39,7 @@ const report = (state, extra = {}) => ({ state, ...extra, transferAutomaticRecov
 const layoutTemplate = JSON.parse(await fs.readFile(new URL('./deployment-layout.json', import.meta.url), 'utf8'))
 
 // Installation-owned layout; software packages contain only relative paths.
-// Existing user configuration is never generated, rewritten or relocated here.
+// Component data and external references stay in their original locations.
 export function deploymentLayout(root) {
   demand(path.isAbsolute(root) && path.normalize(root) === root, 'deployment_absolute_root_required')
   return Object.fromEntries(['packages', 'control', 'config', 'data', 'logs'].map(name => [name, path.join(root, name)]))
@@ -208,7 +208,7 @@ export class DeploymentTransactions {
     if (mode === 'rollback' && state.current !== target) demand(state.previous === target, 'deployment_rollback_target_unknown')
     const item = await this.owned(state, target)
     if (state.current !== null) await this.owned(state, state.current)
-    const reason = await this.work(item.profile)
+    const reason = await this.work(item.profile, mode === 'update' && state.current === target ? state : undefined)
     if (reason) return report('deferred', { reason })
     return report('eligible', { manifestSha256: target })
   }
@@ -220,7 +220,10 @@ export class DeploymentTransactions {
       const state = await this.read()
       const checked = await this.selectionCheck(state, target, mode)
       if (checked.state === 'deferred') return checked
-      if (state.current === target) return report('already_selected', { manifestSha256: target })
+      if (state.current === target) {
+        if (mode === 'update') await this.settleSelection?.(state)
+        return report('already_selected', { manifestSha256: target })
+      }
       state.pending = { kind: 'switch', from: state.current, to: target, phase: 'prepared' }
       await this.write(state); await this.checkpoint('switch_prepared')
       // Re-observe immediately before publication, still holding the endpoint
@@ -229,6 +232,7 @@ export class DeploymentTransactions {
       if (reason) return report('deferred', { reason, recoveryRequired: true })
       state.previous = state.current; state.current = target; state.pending.phase = 'selected'
       await this.write(state); await this.checkpoint('switch_selected')
+      if (mode === 'update') await this.settleSelection?.(state)
       state.pending = null
       await this.write(state); await this.checkpoint('switch_committed')
       return report('selected', { manifestSha256: target })
@@ -251,8 +255,9 @@ export class DeploymentTransactions {
       } else {
         const selected = state.current === null ? pending.to : state.current
         const item = await this.owned(state, selected)
-        const reason = await this.work(item.profile)
+        const reason = await this.work(item.profile, state)
         if (reason) return report('deferred', { reason, recoveryRequired: true })
+        await this.settleSelection?.(state)
       }
       state.pending = null
       await this.write(state)

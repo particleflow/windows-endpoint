@@ -1,8 +1,7 @@
 # Read-only process evidence. No stop, ACL change, service or credential action.
 [CmdletBinding()]
 param([int]$OldProcessId,[int]$RecoveryProcessId,[string]$NodePath,[string]$HerdrPath,
-      [string]$PiEntry,[string]$EnrollmentFile,[string]$HostRoot,[string]$SourceRoot,[string]$HerdrSession,[string]$RuntimeEntry,[string]$HerdrSessionRoot,
-      [string]$ProducerPath,[string]$NextProducerPath,[string]$TransferStateRoot,[string]$TransferConfigRoot)
+      [string]$PiEntry,[string]$EnrollmentFile,[string]$HostRoot,[string]$SourceRoot,[string]$HerdrSession,[string]$RuntimeEntry,[string]$HerdrSessionRoot)
 $ErrorActionPreference = 'Stop'
 $stage = 'process_inventory'
 try {
@@ -57,14 +56,8 @@ public static class RecoveryArgv {
         return $values[0]
     }
     $records = @()
-    $producerAbsent = $true
     $currentSession = [Diagnostics.Process]::GetCurrentProcess().SessionId
     foreach ($p in @(Get-CimInstance Win32_Process)) {
-        if ($ProducerPath -and ($p.Name -eq 'transferqueue.exe' -or (Same-Path $p.ExecutablePath $ProducerPath) -or (Same-Path $p.ExecutablePath $NextProducerPath))) {
-            if (-not $p.ExecutablePath -or -not $p.CommandLine -or
-                (Same-Path $p.ExecutablePath $ProducerPath) -or (Same-Path $p.ExecutablePath $NextProducerPath) -or
-                (Text-References-Root $p.CommandLine $TransferStateRoot) -or (Text-References-Root $p.CommandLine $TransferConfigRoot)) { $producerAbsent = $false }
-        }
         # Win32_Process can retain an exiting row with empty detail fields.
         # One same-provider/same-generation recheck; a live unreadable process
         # or PID reuse remains unknown. No looping, stop, or alternate arg read.
@@ -142,7 +135,7 @@ public static class RecoveryArgv {
     # Only IDs/times and bounded classifications cross this private child pipe.
     # No command lines, arguments, paths, environment or credentials are emitted.
     @{ oldHostAbsent=(@($records | Where-Object {$_.id -eq $OldProcessId}).Count -eq 0);
-       currentSession=$currentSession; processes=$records; producerAbsent=$producerAbsent } | ConvertTo-Json -Depth 4 -Compress
+       currentSession=$currentSession; processes=$records } | ConvertTo-Json -Depth 4 -Compress
 
 } catch {
     # Never emit command lines, private paths, identities or raw CIM errors.

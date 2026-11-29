@@ -771,7 +771,6 @@ test('N7 status and component recovery continue while maintenance drains one adv
 for (const [marker, reason] of [
   ['profile-switch-pending.json', 'profile_switch_recovery_required'],
   ['pi-native-catalog-pending.json', 'pi_catalog_recovery_required'],
-  ['producer-upgrade-pending.json', 'producer_recovery_required'],
 ]) test(`N9 ${marker} leaves unrelated components and status available`, async t => {
   const f = await fixture(t, true)
   await fs.mkdir(f.stateDirectory, { recursive: true })

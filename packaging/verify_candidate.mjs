@@ -49,13 +49,12 @@ assert.equal(producerProof.files.find(file => file.name === 'transferqueue.exe')
 const packaged = await import(pathToFileURL(path.join(candidate, 'candidate.mjs')).href)
 const profile = hash(JSON.stringify({ program: manifest.state_profile, producer: manifest.producer_commit }))
 assert.equal(packaged.programProfileHash, profile)
-if (manifest.native_runtime) assert.equal(manifest.native_producer_reference, 1)
 const byteEvidence = {
   archive: { path: summary.archive, size: archiveBytes.length, sha256: hash(archiveBytes) },
   manifest: { path: 'candidate.json', size: manifestBytes.length, sha256: hash(manifestBytes) },
   producer_manifest: { path: 'transfer/SHA256SUMS.json', size: producerProofBytes.length, sha256: hash(producerProofBytes) },
   executable: { path: 'transfer/transferqueue.exe', size: executableBytes.length, sha256: executableSha256 },
-  profile, native_producer_reference: manifest.native_producer_reference ?? null,
+  profile,
 }
 const checks = ['complete_archive_inventory_and_hashes']
 const entry = path.join(candidate, 'endpoint.mjs')

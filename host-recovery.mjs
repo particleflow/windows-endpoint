@@ -4,58 +4,37 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { validateDirectory, programPaths, managedEnvironment, connectorConfigReference, transferLocations } from './endpoint.mjs'
+import { validateDirectory, programPaths, managedEnvironment, connectorConfigReference } from './endpoint.mjs'
 import { NativeDriver } from './lifecycle.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 
 const hash = s => createHash('sha256').update(s).digest('hex')
 const demand = (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }) }
-export const recoveryConfigurationHash = (configRaw, runtimeRaw) => hash(JSON.stringify([configRaw,runtimeRaw]))
 
 // Fingerprint only the existing attempt directory. No second task ledger and no
 // claim that these receipts prove completed work. Unknown files block.
-async function scanAttempts(config, archivedAt) {
+export async function attemptEvidence(config) {
   const root = path.join(config.sourceRoot, '.memoh-computer', 'attempts')
-  const files = [], archived = []
-  async function walk(directory, prefix = '', historical = false) {
+  const files = []
+  async function walk(directory, prefix = '') {
     await validateDirectory(directory, { workspace: true })
     for (const entry of (await fs.readdir(directory, {withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))) {
       demand(!entry.isSymbolicLink(), 'host_recovery_attempt_unsafe')
       const name = prefix + entry.name, file = path.join(directory,entry.name)
-      let wasPresent = historical
-      if (!prefix && archivedAt !== undefined) {
-        const metadata = await fs.lstat(file, {bigint:true})
-        demand(!metadata.isSymbolicLink() && metadata.birthtimeNs > 0n, 'host_recovery_attempt_unsafe')
-        wasPresent = metadata.birthtimeNs <= archivedAt
-      }
-      if (entry.isDirectory()) await walk(file,name+'/',wasPresent)
+      if (entry.isDirectory()) await walk(file,name+'/')
       else {
         const text = await boundedRead(file, Infinity, { workspace: true }), raw = await fs.readFile(file)
         demand(raw.toString('utf8') === text, 'host_recovery_attempt_changed')
-        const record = [name,hash(raw)]
-        files.push(record)
-        if (wasPresent) archived.push(record)
+        files.push([name,hash(raw)])
       }
     }
   }
   try { await fs.lstat(root) } catch (error) {
-    if (error.code === 'ENOENT') return {all:hash('absent'),prefix:hash('absent')}
+    if (error.code === 'ENOENT') return hash('absent')
     throw error
   }
   await walk(root)
-  return {all:hash(JSON.stringify(files)),prefix:hash(JSON.stringify(archived))}
-}
-
-export async function attemptEvidence(config) {
-  return (await scanAttempts(config)).all
-}
-
-export async function archivedAttemptPrefixMatches(config, expected, archivedAt) {
-  demand(typeof archivedAt === 'bigint' && archivedAt > 0n, 'host_recovery_attempt_unsafe')
-  // Timestamps only identify whole attempt candidates. The original digest
-  // still authenticates every historical filename and its bytes.
-  const {all,prefix} = await scanAttempts(config, archivedAt)
-  return all === expected || prefix === expected || expected === hash('absent') && prefix === hash('[]')
+  return hash(JSON.stringify(files))
 }
 
 // Classify only observed generations. A shared binary/session label is not
@@ -141,7 +120,7 @@ export async function recoveryRunStart(logDirectory, status) {
   return null
 }
 
-export async function nativeRecoveryEvidence({config,status,files,producerRoots}) {
+export async function nativeRecoveryEvidence({config,status,files}) {
   demand(process.platform === 'win32' && process.arch === 'x64','host_recovery_windows_required')
   const driver = new NativeDriver(config)
   const markerRead = async () => {
@@ -153,13 +132,11 @@ export async function nativeRecoveryEvidence({config,status,files,producerRoots}
   // Reuse the official Runtime's Windows PowerShell environment rule: a
   // PowerShell 7 parent must not redirect PS5 built-in module resolution.
   const env = Object.fromEntries(Object.entries(managedEnvironment(config)).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH'))
-  const producerArguments = producerRoots ? ['-ProducerPath',path.join(producerRoots[0],'transferqueue.exe'),'-NextProducerPath',path.join(producerRoots[1],'transferqueue.exe'),
-    '-TransferStateRoot',transferLocations(config).state,'-TransferConfigRoot',transferLocations(config).config] : []
   let evidence
   try {
     const result = await promisify(execFile)(powershell,['-NoLogo','-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('./host-recovery.ps1',import.meta.url)),
       '-OldProcessId',String(status.pid),'-RecoveryProcessId',String(process.pid),'-NodePath',p.node,'-HerdrPath',p.herdr,
-      '-PiEntry',p.pi,'-EnrollmentFile',connectorConfigReference(config),'-HostRoot',files.root,'-SourceRoot',config.sourceRoot,'-HerdrSession',config.session,'-RuntimeEntry',p.connector,'-HerdrSessionRoot',path.join(config.herdrConfigRoot,'sessions',config.session),...producerArguments],
+      '-PiEntry',p.pi,'-EnrollmentFile',connectorConfigReference(config),'-HostRoot',files.root,'-SourceRoot',config.sourceRoot,'-HerdrSession',config.session,'-RuntimeEntry',p.connector,'-HerdrSessionRoot',path.join(config.herdrConfigRoot,'sessions',config.session)],
     {cwd:config.sourceRoot,env,windowsHide:true,shell:false,timeout:15000,maxBuffer:262144,encoding:'utf8'})
     evidence = JSON.parse(result.stdout)
   } catch(error) {
@@ -181,6 +158,5 @@ export async function nativeRecoveryEvidence({config,status,files,producerRoots}
   }
   demand((await driver.hostStatus()).running === false,'host_recovery_herdr_present')
   demand(await markerRead() === marker,'host_recovery_herdr_marker_changed')
-  if (producerRoots) demand(evidence.producerAbsent === true, 'host_recovery_producer_present_or_unknown')
-  return {oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,...(producerRoots ? {producerAbsent:true} : {}),excludedProcesses:classified.excluded}
+  return {oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,excludedProcesses:classified.excluded}
 }

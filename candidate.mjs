@@ -12,35 +12,6 @@ export const profileForProducer = producer => createHash('sha256').update(JSON.s
   program: programStateProfile, producer,
 })).digest('hex')
 export const programProfileHash = profileForProducer(catalog.components.transfer.revision)
-// Exact released reader pairs, only for inspecting already-recorded packages.
-// New staging remains pinned; cross-producer selection needs its transaction.
-export const historicalProducer = '0894a6eb8ff69c8796e2da5450fa172d4cd5ef81'
-export const explicitFilenameProducer = '1b7200d768c1231179725cfa2f85c8c3452882fb'
-export const receiptObservationProducer = '0813c7127faa2f6383b723d5f81ec05487c4e446'
-export const receiptBindingProducer = 'd25a7fcc4ad05ae43a5c42d3c7e79cfb99535d91'
-export const endpointRouteProducer = '212ae2445fe7a5fbe95479a4f2024069bf83332b'
-// The generation that shipped between the v2 route pin and the HTTP-capable pin.
-// It is already installed on the production host; recording the pair lets that
-// host read its own package instead of failing the kind/producer check.
-export const previousPinnedProducer = 'bbdb0e2748bb5611827803daffa1302e67a2c624'
-// The producer pinned by endpoint release 461324d, before dotted result file
-// names were accepted. Recording the pair keeps that released package readable.
-export const previousReleaseProducer = '3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e'
-// The candidate from the twelfth packaging run was never deployed to production.
-// Preserve its recorded pair so installations using that candidate can upgrade in place.
-export const twelfthRunProducer = '15f40f94b5e369be1fe63c355205cc3ff3c943c4'
-const historicalProgram = '57ae131eff3fb675a51b6ea5ee945bfa0b9de837'
-const recordedProducerPrograms = new Map([
-  [historicalProgram,historicalProducer],
-  ['8351b9c433922762f579c1c7b70e755d45b6ed2c',explicitFilenameProducer],
-  ['890131d277e8d44301d4b4304f3054b761a4b38b',receiptObservationProducer],
-  ['b2b0bfc1e963db90af6f6faeb480833c31cb1916',receiptBindingProducer],
-  ['c879d1622eeadcf02ec4b16590ade2cee6e1ac85',endpointRouteProducer],
-  ['9f8b0969f3a07d62bb10b04d9de5973888d4bd98',previousPinnedProducer],
-  ['f7133563e6e6489086c6550d4774b52c012e01f1',previousPinnedProducer],
-  ['461324d100ed134e2ae1b9755608d258984aeffc',previousReleaseProducer],
-  ['d6cfe94cbf88f8023606dc51520062b3789d25d7',twelfthRunProducer],
-])
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const demand = (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }) }
 // Recorded packages carry the historical kind value below; new candidates use
@@ -67,15 +38,14 @@ async function verifyPackage(root, expectedHash, recorded) {
   demand(manifest.schema === 1 && candidateKinds.includes(manifest.kind) && manifest.platform === 'win32-x64' && manifest.entry === 'endpoint.mjs' &&
     manifest.official_components === 'referenced-existing-installations-not-bundled' &&
     manifest.source_repository === 'particleflow/windows-endpoint' && /^[a-f0-9]{40}$/.test(manifest.source_commit) &&
-    manifest.producer_repository === 'particleflow/Memoh' && (manifest.producer_commit === catalog.components.transfer.revision ||
-      recorded && recordedProducerPrograms.get(manifest.source_commit) === manifest.producer_commit), 'candidate_kind_or_producer_mismatch')
+    manifest.producer_repository === 'particleflow/Memoh' && typeof manifest.producer_commit === 'string' && /^[a-f0-9]{40}$/.test(manifest.producer_commit) &&
+    (recorded || manifest.producer_commit === catalog.components.transfer.revision), 'candidate_kind_or_producer_mismatch')
   demand(manifest.state_profile === programStateProfile, 'candidate_state_profile_incompatible')
   if (manifest.native_transfer_directory_pair !== undefined) demand(manifest.native_transfer_directory_pair === true && manifest.native_runtime, 'candidate_configuration_support_invalid')
   if (manifest.native_runtime_project_root !== undefined) demand(manifest.native_runtime_project_root === true && manifest.native_runtime, 'candidate_configuration_support_invalid')
   if (manifest.native_running_recovery !== undefined) demand(manifest.native_running_recovery === true && manifest.native_runtime, 'candidate_configuration_support_invalid')
   if (manifest.native_stopped_observation_recovery !== undefined) demand(manifest.native_stopped_observation_recovery === true && manifest.native_runtime, 'candidate_configuration_support_invalid')
   if (manifest.native_transfer_direct_cli !== undefined) demand(manifest.native_transfer_direct_cli === true && manifest.native_transfer_directory_pair === true, 'candidate_configuration_support_invalid')
-  if (manifest.native_producer_reference !== undefined) demand(manifest.native_producer_reference === 1 && manifest.native_runtime && manifest.stable_installation_entry === 1, 'candidate_configuration_support_invalid')
   if (manifest.native_runtime !== undefined) {
     const n = manifest.native_runtime, pin = catalog.nativeRuntime
     demand(n && Object.keys(n).sort().join(',') === 'commit,entry,provenance,repository,version' && pin &&
@@ -94,7 +64,6 @@ async function verifyPackage(root, expectedHash, recorded) {
     demand(totalBytes <= 4 * 1024 ** 3, 'candidate_package_too_large')
   }
   demand(required.every(name => seen.has(name.toLowerCase())), 'candidate_component_missing')
-  if(manifest.native_producer_reference===1)demand(['producer-upgrade.mjs','producer-reference.mjs','producer-reference.ps1'].every(name=>seen.has(name)),'candidate_component_missing')
   if (manifest.stable_installation_entry !== undefined) demand(manifest.stable_installation_entry === 1 &&
     seen.has('windowsendpoint.ps1') && seen.has('product-installation.mjs'), 'candidate_installation_entry_missing')
   const actual = []

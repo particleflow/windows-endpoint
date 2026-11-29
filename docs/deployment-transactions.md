@@ -76,17 +76,20 @@ existing exact recovery proof; an observed marker or missing PID alone grants no
 authority. Active-task handoff remains unqualified.
 
 Native feature checks reject candidates lacking the required Runtime, project
-root, transfer directory-pair or current recovery support. Rollback selects only
-a recorded compatible previous candidate after the same checks. A historical
-ownership receipt does not waive these checks or restore a retired executable.
-No producer queue, RootHash, raw HostBinding or saved task is rewritten. Before rolling back to the previous release, stop the host cleanly and confirm every endpoint process has exited. The previous release cannot read run logs larger than 65,536 bytes.
+root, transfer directory-pair or current recovery support. A stopped host can
+select a new package or return to a recorded package with `deploy update`.
+New packages must match the entry point's producer pin. Recorded packages are
+checked against their own manifest, payload and profile.
 
-A producer revision change is outside ordinary `update`/`rollback`. These
-commands defer with `producer_transaction_required` when the recorded current
-profile belongs to the old producer. The separate
-[host/producer transaction](producer-upgrade.md) preserves old package evidence
-and requires an unchanged actual ordinary snapshot before changing its program
-reference. It does not use the Pi profile preparation authority.
+When `transfer.pluginRoot` points to a recorded package's `transfer` directory,
+`update` points it at the selected package and preserves all other configuration
+bytes. External references and producer queue bytes stay in place. Selection
+recovery also aligns managed references before clearing a pending switch.
+
+Before rolling back, stop the host cleanly and confirm all endpoint processes
+have exited. The queue must contain no active records with tokens because the
+older producer rejects active frames that contain tokens. The previous release
+cannot read run logs larger than 65,536 bytes.
 
 After changing packages and preparing the selected Pi catalog reference, run `powershell.exe -NoProfile -File <EndpointRepositoryScript> -Action Register -HostRoot <InstallationRoot>` using the script from the deployed commit. Read the registration log at `<InstallationRoot>/logs/register-task.log`.
 

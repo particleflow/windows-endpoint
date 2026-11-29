@@ -441,7 +441,7 @@ if (process.platform === 'win32') test('invariant: host retries status publicati
 })
 
 test('invariant negative: handoff, maintenance marker, and corrupt lifecycle.json remain fail-closed', async t => {
-  for (const kind of ['handoff', 'profile-switch-pending.json', 'pi-native-catalog-pending.json', 'producer-upgrade-pending.json', 'corrupt_lifecycle']) {
+  for (const kind of ['handoff', 'profile-switch-pending.json', 'pi-native-catalog-pending.json', 'corrupt_lifecycle']) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `ep-inv-neg-${kind}-`)))
     t.after(() => fs.rm(root, { recursive: true, force: true }))
     const deviceId = randomUUID()
@@ -490,7 +490,7 @@ test('invariant negative: handoff, maintenance marker, and corrupt lifecycle.jso
       await host.start()
       assert.equal(host.snapshot().phase, 'running')
       if (kind.endsWith('.json') || kind === 'corrupt_lifecycle') {
-        const codes = {'profile-switch-pending.json':'host_profile_switch_recovery_required','pi-native-catalog-pending.json':'host_pi_catalog_recovery_required','producer-upgrade-pending.json':'host_producer_recovery_required',corrupt_lifecycle:'lifecycle_state_unreadable'}
+        const codes = {'profile-switch-pending.json':'host_profile_switch_recovery_required','pi-native-catalog-pending.json':'host_pi_catalog_recovery_required',corrupt_lifecycle:'lifecycle_state_unreadable'}
         assert.equal(host.snapshot().attention, codes[kind])
         assert.deepEqual(await fs.readFile(file), original)
       } else assert.deepEqual((await store.load()).handoff, JSON.parse(original).handoff)

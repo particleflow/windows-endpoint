@@ -9,7 +9,6 @@ import { acquireLeases, leaseKey, LifecycleError, StateStore } from './lifecycle
 import { createExplicitRuntime, validateRuntimeRequest, RuntimeError } from './runtime.mjs'
 import { nativePiCatalogHostOptions } from './pi-native-catalog-profile.mjs'
 import { nativeCatalogPendingName } from './pi-native-catalog-transaction.mjs'
-import { producerPendingName } from './producer-upgrade.mjs'
 
 export const piNativeCatalogBindingVersion=1
 
@@ -173,7 +172,7 @@ export class ForegroundHost {
   }
   async pendingTransactions() {
     const pending = []
-    for (const [marker, reason] of [['profile-switch-pending.json','profile_switch_recovery_required'], [nativeCatalogPendingName,'pi_catalog_recovery_required'], [producerPendingName,'producer_recovery_required']]) {
+    for (const [marker, reason] of [['profile-switch-pending.json','profile_switch_recovery_required'], [nativeCatalogPendingName,'pi_catalog_recovery_required']]) {
       try { await fs.lstat(path.join(this.stateDirectory, marker)); pending.push(reason) }
       catch (error) { if (error.code !== 'ENOENT') throw error }
     }

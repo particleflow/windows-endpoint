@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import { programDeployment, programDeploymentMain, runSelectedProgram, prepareProfileSwitch, archiveProfileSwitch, commitProfileSwitch, reconcileProfileSwitch, createOwnerAdmissionReader, reconcileProfileSwitchWithOwner } from './program-deployment.mjs'
-import { verifyCandidate, programProfileHash } from './candidate.mjs'
+import { verifyCandidate, verifyRecordedCandidate, profileForProducer, programProfileHash } from './candidate.mjs'
 import { digest } from './endpoint.mjs'
 import { StateStore, EndpointLifecycle, acquireLeases } from './lifecycle.mjs'
 import { captureSessionContinuation } from './session-continuation.mjs'
@@ -31,6 +32,166 @@ async function fixture(t, { runtimeRequest = false } = {}) {
   return { ...f, root, a, b, manager, originalFiles, originals }
 }
 const apply = (f, pkg, mode = 'install') => programDeploymentMain([mode, '--root', f.root, '--source', pkg.directory, '--manifest-sha256', pkg.hash])
+
+async function crossVersion(t, { external = false, arbitrary = false } = {}) {
+  const f = await fixture(t)
+  const hash = await (async () => {
+    const producer = arbitrary ? 'f'.repeat(40) : '3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e'
+    for (const [name, content] of [
+      ['dependencies.json', JSON.stringify(await fs.readFile(path.join(f.a.directory,'dependencies.json'),'utf8').then(JSON.parse).then(d => { d.components.transfer.revision = producer; return d }))],
+      ['host.mjs', 'export async function runForeground({recoveryError}) { if (recoveryError) throw recoveryError; return 0 }\n'],
+    ]) {
+      const file = path.join(f.a.directory,name)
+      await fs.writeFile(file,content)
+      Object.assign(f.a.manifest.files.find(item => item.path === name),{size:Buffer.byteLength(content),sha256:await digest(file)})
+    }
+    Object.assign(f.a.manifest,{producer_commit:producer,source_commit:arbitrary ? '2'.repeat(40) : '461324d100ed134e2ae1b9755608d258984aeffc'})
+    const file = path.join(f.a.directory,'candidate.json')
+    await fs.writeFile(file,JSON.stringify(f.a.manifest))
+    return digest(file)
+  })()
+  f.a.hash = hash
+  const { packages, control } = f.manager.layout
+  const oldDir = path.join(packages,hash)
+  const record = {hash,profile:profileForProducer(f.a.manifest.producer_commit)}
+  await f.manager.initialize()
+  await fs.cp(f.a.directory,oldDir,{recursive:true})
+  const state = {schema:1,owner:f.config.deviceId,packages:[record],current:hash,previous:null,pending:null}
+  const selector = path.join(control,'deployment.json')
+  await fs.writeFile(selector,JSON.stringify(state))
+  const ref = pkg => path.join(packages,pkg.hash,'transfer')
+  const originalRoot = external ? path.join(f.root,'external transfer') : ref(f.a)
+  if (external) await fs.mkdir(originalRoot)
+  const config = { ...f.config, transfer:{nasOrigin:'http://127.0.0.1:9',pluginRoot:originalRoot} }
+  const original = JSON.stringify(config,null,3).replace('"pluginRoot"','"plugin\\u0052oot"').replaceAll('\n','\r\n')+'\r\n\t'
+  const configFile = f.originalFiles[0], ledger = f.manager.lifecycleStore.file
+  const ledgerRaw = JSON.stringify({schema:1,identity:config.deviceId,phase:'stopped',restarts:[],attention:null})+'  \n'
+  await fs.writeFile(configFile,original)
+  await fs.writeFile(ledger,ledgerRaw)
+  return { ...f, config, oldDir, record, state, selector, ref, originalRoot, original, configFile, ledger, ledgerRaw }
+}
+
+const readObject = async file => JSON.parse(await fs.readFile(file,'utf8'))
+const crossCli = (f, action, args = []) => promisify(execFile)(process.execPath,
+  [fileURLToPath(new URL('./endpoint.mjs',import.meta.url)), 'deploy', action, '--root', f.root, ...args])
+async function crossUpdate(f, pkg, source = pkg.directory) {
+  const { stdout, stderr } = await crossCli(f,'update',['--source',source,'--manifest-sha256',pkg.hash])
+  assert.equal(stderr,'')
+  const result = JSON.parse(stdout)
+  assert.equal(stdout,JSON.stringify(result,null,2)+'\n')
+  return result
+}
+
+test('B3 T1 cross-version update selects and changes only the reference value', async t => {
+  const f = await crossVersion(t)
+  assert.deepEqual(await crossUpdate(f,f.b),{
+    state:'selected',manifestSha256:f.b.hash,transferAutomaticRecovery:false,evidence:'endpoint_program_transaction',
+    activation:'explicit_foreground_only',officialComponentsChanged:false,queueAdvanced:false,
+  })
+  const state = await readObject(f.selector)
+  assert.deepEqual([state.current,state.previous,state.pending],[f.b.hash,f.a.hash,null])
+  const raw = await fs.readFile(f.configFile,'utf8')
+  assert.equal(JSON.parse(raw).transfer.pluginRoot,f.ref(f.b))
+  assert.equal(raw.replace(JSON.stringify(f.ref(f.b)),JSON.stringify(f.ref(f.a))),f.original)
+  assert.equal(await fs.readFile(f.ledger,'utf8'),f.ledgerRaw)
+})
+
+test('B3 T2 cross-version update preserves an external reference byte for byte', async t => {
+  const f = await crossVersion(t,{external:true})
+  assert.equal((await crossUpdate(f,f.b)).state,'selected')
+  assert.equal((await readObject(f.selector)).current,f.b.hash)
+  assert.equal(await fs.readFile(f.configFile,'utf8'),f.original)
+})
+
+test('B3 T3 current entry selects old inventory without restaging', async t => {
+  const f = await crossVersion(t)
+  assert.equal((await crossUpdate(f,f.b)).state,'selected')
+  assert.equal((await crossUpdate(f,f.a)).state,'selected')
+  assert.equal((await crossUpdate(f,f.b)).state,'selected')
+  assert.equal((await crossUpdate(f,f.a,path.join(f.root,'absent source'))).state,'selected')
+  const state = await readObject(f.selector)
+  assert.deepEqual([state.current,state.previous,state.pending],[f.a.hash,f.b.hash,null])
+  assert.deepEqual(state.packages.map(item => item.hash),[f.a.hash,f.b.hash])
+  assert.equal(await fs.readFile(f.configFile,'utf8'),f.original)
+})
+
+test('B3 T4 retry of a selected package converges its managed reference', async t => {
+  const f = await crossVersion(t)
+  await fs.cp(f.b.directory,path.join(f.manager.layout.packages,f.b.hash),{recursive:true})
+  await fs.writeFile(f.selector,JSON.stringify({...f.state,current:f.b.hash,previous:f.a.hash,
+    packages:[f.record,{hash:f.b.hash,profile:programProfileHash}]}))
+  assert.equal((await crossUpdate(f,f.b)).state,'already_selected')
+  assert.equal((await readObject(f.configFile)).transfer.pluginRoot,f.ref(f.b))
+})
+
+for (const phase of ['prepared','selected']) test(`B3 T4 ${phase} switch recovery converges before clearing pending`, async t => {
+  const f = await crossVersion(t)
+  await fs.cp(f.b.directory,path.join(f.manager.layout.packages,f.b.hash),{recursive:true})
+  const current = phase === 'prepared' ? f.a : f.b, other = phase === 'prepared' ? f.b : f.a
+  await fs.writeFile(f.configFile,f.original.replace(JSON.stringify(f.ref(f.a)),JSON.stringify(f.ref(other))))
+  await fs.writeFile(f.selector,JSON.stringify({...f.state,current:current.hash,previous:phase === 'prepared' ? null : f.a.hash,
+    packages:[f.record,{hash:f.b.hash,profile:programProfileHash}],pending:{kind:'switch',from:f.a.hash,to:f.b.hash,phase}}))
+  const {stdout} = await crossCli(f,'recover')
+  assert.equal(JSON.parse(stdout).state,'recovered')
+  assert.equal((await readObject(f.configFile)).transfer.pluginRoot,f.ref(current))
+  const state = await readObject(f.selector)
+  assert.equal(state.current,current.hash)
+  assert.equal(state.pending,null)
+})
+
+test('B3 T4 update resumes a pending selection with the rebound checkpoint already on disk', async t => {
+  const f = await crossVersion(t)
+  await fs.cp(f.b.directory,path.join(f.manager.layout.packages,f.b.hash),{recursive:true})
+  const selectedConfig = { ...f.config, transfer:{...f.config.transfer,pluginRoot:f.ref(f.b)} }
+  const rebound = await captureSessionContinuation(selectedConfig)
+  await fs.writeFile(f.ledger,JSON.stringify({...JSON.parse(f.ledgerRaw),sessionContinuation:rebound}))
+  await fs.writeFile(f.selector,JSON.stringify({...f.state,current:f.b.hash,previous:f.a.hash,
+    packages:[f.record,{hash:f.b.hash,profile:programProfileHash}],pending:{kind:'switch',from:f.a.hash,to:f.b.hash,phase:'selected'}}))
+  assert.equal((await crossUpdate(f,f.b)).state,'already_selected')
+  assert.equal((await readObject(f.configFile)).transfer.pluginRoot,f.ref(f.b))
+  assert.deepEqual((await readObject(f.ledger)).sessionContinuation,rebound)
+  assert.equal((await readObject(f.selector)).pending,null)
+})
+
+test('B3 T5 update rebinds the existing continuation without changing its evidence', async t => {
+  const f = await crossVersion(t)
+  const old = await captureSessionContinuation(f.config)
+  await fs.writeFile(f.ledger,JSON.stringify({...JSON.parse(f.ledgerRaw),sessionContinuation:old}))
+  assert.equal((await crossUpdate(f,f.b)).state,'selected')
+  const after = await captureSessionContinuation(await readObject(f.configFile))
+  assert.notEqual(after.binding,old.binding)
+  assert.deepEqual((await readObject(f.ledger)).sessionContinuation,{...old,binding:after.binding})
+  assert.equal((await crossUpdate(f,f.b)).state,'already_selected')
+})
+
+test('B3 T6 recorded non-pinned version verifies against its own manifest', async t => {
+  const f = await crossVersion(t,{arbitrary:true})
+  assert.equal((await verifyRecordedCandidate(f.oldDir,f.record)).manifest.producer_commit,f.a.manifest.producer_commit)
+})
+
+test('B3 T6 recorded payload drift still fails validation', async t => {
+  const f = await crossVersion(t)
+  await fs.appendFile(path.join(f.oldDir,'README.md'),'DRIFT')
+  await assert.rejects(verifyRecordedCandidate(f.oldDir,f.record),{code:'candidate_payload_changed'})
+})
+
+test('B3 T6 new staging still checks the entry pin', async t => {
+  const f = await crossVersion(t)
+  const empty = await fs.mkdtemp(path.join(f.base,'install-'))
+  await fs.mkdir(path.join(empty,'config'))
+  await fs.copyFile(f.configFile,path.join(empty,'config','endpoint.json'))
+  await assert.rejects(programDeploymentMain(['install','--root',empty,'--source',f.a.directory,'--manifest-sha256',f.a.hash]),
+    {code:'candidate_kind_or_producer_mismatch'})
+})
+
+test('B3 T7 current entry runs and prepares the selected old package', async t => {
+  const f = await crossVersion(t)
+  await fs.writeFile(path.join(f.config.piConfigDir,'models.json'),JSON.stringify({providers:{magpie:{models:[{id:'fixture'}]}}}))
+  assert.deepEqual(await crossCli(f,'run'),{stdout:'',stderr:''})
+  const {stdout} = await crossCli(f,'prepare-pi-catalog',['--request-id',randomUUID(),'--provider','magpie'])
+  assert.equal(JSON.parse(stdout).state,'prepared_native_catalog')
+  assert.match(await fs.readFile(path.join(f.config.piConfigDir,'extensions','windows-endpoint-magpie.js'),'utf8'), new RegExp(f.a.hash))
+})
 for (const [kind, expression, expected, fallback = 'deployment_operation_failed'] of [
   ['product', "Object.assign(new Error('PRIVATE'), {code:'host_recovery_process_evidence_unavailable'})", 'host_recovery_process_evidence_unavailable'],
   ['plain', "new Error('PRIVATE')", {name:'Error'}],
@@ -467,7 +628,8 @@ test('UNC references refuse an old program reader before any workspace access or
   const before = await fs.readFile(f.manager.file)
   // Source-test injection only: do not mount or contact an invented share.
   f.manager.config = { ...f.config, sourceRoot: '\\\\synthetic-server\\share\\work' }
-  await assert.rejects(f.manager.projectRoot(hash), { code: 'deployment_unc_workspace_unsupported' })
+  const recorded = await f.manager.verifyOwned(await f.manager.read(), hash)
+  await assert.rejects(f.manager.projectRoot(recorded), { code: 'deployment_unc_workspace_unsupported' })
   assert.deepEqual(await fs.readFile(f.manager.file), before)
   await preserve(f)
 })
