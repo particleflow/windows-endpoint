@@ -15,6 +15,7 @@ import { NativeRuntimeConnector } from './native-connector.mjs'
 import { validateInstalledConfiguration } from './installed.mjs'
 import { captureSessionContinuation } from './session-continuation.mjs'
 import { deploymentReferences } from './deployment.mjs'
+import { aclChildProcessOptions } from './test-support/pi-catalog-acl.mjs'
 
 function makeNativeConfig(root, overrides = {}) {
   return {
@@ -391,10 +392,11 @@ if (process.platform === 'win32') test('invariant: host-status write failure (EP
 if (process.platform === 'win32') test('invariant: host retries status publication after temporary file creation fails', async t => {
   const {root, input, statusFile, runPromise} = await runningStatusFixture(t)
   const directory = path.dirname(statusFile), probe = path.join(directory, 'create-probe')
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
   function acl(command, saved = '') {
-    return execFileSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
+    return execFileSync(powershell, ['-NoProfile','-NonInteractive','-Command',
       "$ErrorActionPreference='Stop';$dir=$env:STATUS_DIR;$acl=Get-Acl -LiteralPath $dir;" + command],
-      {env:{...process.env, STATUS_DIR:directory, SAVED_DACL:saved}, encoding:'utf8'}).trim()
+      { ...aclChildProcessOptions(powershell, { ...process.env, STATUS_DIR: directory, SAVED_DACL: saved }), encoding: 'utf8' }).trim()
   }
   const saved = acl("$acl.GetSecurityDescriptorSddlForm('Access')")
   let restored = false
