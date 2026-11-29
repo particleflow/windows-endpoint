@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { transferFixture } from './nas-fixture.mjs'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -75,25 +75,17 @@ function runFile(exe, args, env, input) {
   })
 }
 
-async function privateFixtureRoot(systemRoot, env) {
-  const root = path.join(tmpdir(), `endpoint-upload-result-${randomUUID()}`)
+async function createPrivateFixture(systemRoot, env, root, items) {
   const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  // Set the current user's DACL at creation so every new fixture child inherits it.
-  const command = `
-$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [Text.Encoding]::UTF8
-$root = [Console]::ReadLine()
-$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl = [Security.AccessControl.DirectorySecurity]::new()
-$acl.SetAccessRuleProtection($true, $false)
-$rule = [Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-$acl.AddAccessRule($rule)
-[IO.Directory]::CreateDirectory($root, $acl) | Out-Null
-`
-  const encoded = Buffer.from(command, 'utf16le').toString('base64')
-  const { status } = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], env, `${root}\n`)
-  assert.equal(status, 0)
-  return root
+  const input = path.join(root, `endpoint-upload-input-${randomUUID()}.json`)
+  await writeFile(input, JSON.stringify({ root, items }), { flag: 'wx' })
+  try {
+    const { status } = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-File',
+      fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', input], env)
+    assert.equal(status, 0)
+  } finally {
+    await rm(input)
+  }
 }
 
 async function smoke(args) {
@@ -109,7 +101,7 @@ async function smoke(args) {
     const systemRoot = process.env.SystemRoot
     const temp = tmpdir()
     const systemEnv = { SystemRoot: systemRoot, PATH: path.join(systemRoot, 'System32'), TMP: temp, TEMP: temp }
-    const root = await privateFixtureRoot(systemRoot, systemEnv)
+    const root = path.join(temp, `endpoint-upload-result-${randomUUID()}`)
     const source = path.join(root, 'source')
     const config = path.join(root, 'config')
     const state = path.join(root, 'state')
@@ -117,10 +109,6 @@ async function smoke(args) {
     const record = closedRecord(source, payload)
     const deliveryId = deliveryIdFor(record)
     const file = path.join(source, ...record.artifact.source_ref.split('/'))
-    await mkdir(path.dirname(file), { recursive: true })
-    await mkdir(config)
-    await mkdir(state)
-    await writeFile(file, payload)
 
     const fixture = transferFixture(record, deliveryId, payload)
     server = createServer(fixture.handler)
@@ -129,8 +117,15 @@ async function smoke(args) {
       server.listen(0, '127.0.0.1', resolve)
     })
     const origin = `http://127.0.0.1:${server.address().port}`
-    await writeFile(path.join(config, 'transfer.json'), JSON.stringify({ version: 1, origin, source_root: source }))
-    await writeFile(path.join(config, 'device.credential'), 'synthetic-cli-device')
+    await createPrivateFixture(systemRoot, systemEnv, temp, [
+      { kind: 'directory', path: root },
+      { kind: 'directory', path: config },
+      { kind: 'directory', path: state },
+      { kind: 'file', path: path.join(config, 'transfer.json'), content: JSON.stringify({ version: 1, origin, source_root: source }) },
+      { kind: 'file', path: path.join(config, 'device.credential'), content: 'synthetic-cli-device' },
+    ])
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, payload)
     const env = {
       ...systemEnv,
       HERDR_PLUGIN_CONFIG_DIR: config,

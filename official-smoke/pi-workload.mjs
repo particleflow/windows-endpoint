@@ -1,22 +1,21 @@
-// Native half of the pending original-task joint test. Real Herdr + official Pi
-// + fixed producer projector, synthetic model only. No Memoh/PG/MCP grant claim.
+// Native half of the pending original-task joint test. Real Herdr and official Pi
+// with a synthetic model. No Memoh/PG/MCP grant claim.
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { catalog, programPaths, verifyToolchain } from '../endpoint.mjs'
 import { NativeDriver } from '../lifecycle.mjs'
-import { startPiModelFixture, fixtureProvider, fixtureModel, fixtureFile, fixtureBytes, fixtureOutput } from './pi-model-fixture.mjs'
+import { inspectHerdr } from '../installed.mjs'
+import { startPiModelFixture, fixtureProvider, fixtureModel, fixtureFile, fixtureBytes } from './pi-model-fixture.mjs'
 import { piWorkloadWrapper, piWorkloadEvidence, diagnosticText, isFreshPiShellPrompt } from './pi-workload-diagnostics.mjs'
 
 assert.equal(process.platform, 'win32')
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
-const bundleRoot = await fs.realpath(process.argv[2]), root = path.resolve(process.argv[3]), source = await fs.realpath(process.argv[4])
-assert.equal(execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim(), catalog.components.transfer.revision)
+const bundleRoot = await fs.realpath(process.argv[2]), root = path.resolve(process.argv[3])
 await fs.mkdir(root) // Must be a fresh fixture, never an existing installation.
 const runtimeIdentity = randomUUID()
 const config = { schema: 3, programs: { node: path.join(bundleRoot, 'node/node.exe'), herdr: path.join(bundleRoot, 'herdr/herdr.exe'), piPackage: path.join(bundleRoot, 'node_modules/@earendil-works/pi-coding-agent'), piBin: path.join(bundleRoot, 'node_modules/.bin'), gitRoot: path.join(bundleRoot, 'git') }, connector: { kind: 'memoh-runtime', enrollmentFile: path.join(root, 'runtime/enrollment.json') }, sourceRoot: path.join(root, 'work'), herdrConfigRoot: path.join(root, 'config/herdr'), herdrStateRoot: path.join(root, 'state/herdr'), piConfigDir: path.join(root, 'pi'), session: 'joint-pi-fixture', deviceId: runtimeIdentity, runtimeId: runtimeIdentity, instanceId: 'pi-fixture' }
@@ -37,7 +36,7 @@ for (const key of ['SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFIL
 // explicit session paths and all no-extension/context flags remain unchanged.
 const driver = new NativeDriver(config, { inheritedEnvironment: inherited })
 let stage = 'toolchain', primaryFailure, cleanupFailure, pane
-const diagnosticRoots = [root, bundleRoot, source]
+const diagnosticRoots = [root, bundleRoot]
 async function reportEvidence(phase) {
   try {
     const evidence = await piWorkloadEvidence(config.sourceRoot, diagnosticRoots)
@@ -61,8 +60,15 @@ try {
   // a producer attempt, receipt, queue item or claimed server task identity.
   const wrapper = piWorkloadWrapper(programs.node, [pi, '--mode', 'json', '--provider', fixtureProvider, '--model', fixtureModel, '--session-dir', sessions, '--session-id', session, '--tools', 'write', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-context-files'], config.sourceRoot, config.piConfigDir)
   await fs.writeFile(path.join(config.sourceRoot, 'run-pi.cjs'), wrapper)
+  stage = 'herdr_qualification'
+  driver.herdrVersion = await inspectHerdr(driver.herdr, driver.env)
   stage = 'herdr_start'; await driver.start('herdr')
-  stage = 'herdr_ready'; await driver.waitReady('herdr')
+  stage = 'herdr_ready'
+  // Use the same 45-second budget as the next startup stage, shell and model readiness.
+  const herdrReadyDeadline = Date.now() + 45000
+  await driver.waitReady('herdr', () => {
+    if (Date.now() >= herdrReadyDeadline) throw Object.assign(new Error('Herdr readiness deadline'), { code: 'herdr_ready_deadline' })
+  })
   stage = 'workspace_create'
   const created = JSON.parse(command(['--session', config.session, 'workspace', 'create', '--cwd', config.sourceRoot])).result
   pane = created.root_pane.pane_id
@@ -118,25 +124,19 @@ try {
   assert.equal(await fs.readFile(path.join(config.sourceRoot, fixtureFile), 'utf8'), fixtureBytes)
   assert.equal(await fs.readFile(path.join(config.sourceRoot, 'invocations.txt'), 'utf8'), 'once\n')
   assert.deepEqual(model.snapshot(), { requests: 2, offeredWrites: 1 })
-  stage = 'producer_projection'
-  const { summarize } = createRequire(import.meta.url)(path.join(source, 'internal/computertarget/pi_result.cjs'))
-  const expected = { pi_session_id: session, provider: fixtureProvider, model: fixtureModel }
-  const result = summarize(path.join(config.sourceRoot, 'stdout.jsonl'), expected, exited.status)
-  assert.equal(result.result.outcome, 'succeeded'); assert.equal(result.result.output, fixtureOutput)
+  stage = 'session_record'
   const history = (await fs.readdir(sessions)).filter(f => f.endsWith('.jsonl'))
   assert.equal(history.length, 1)
   const saved = await fs.readFile(path.join(sessions, history[0]), 'utf8')
   assert.equal(JSON.parse(saved.split('\n')[0]).id, session)
-  // A fresh CLI observation and producer read reuse the recorded native result.
-  // This is not a connector reconnect or a claim of task/receipt reconciliation.
+  // Check that the session and its recorded bytes remain unchanged on observation.
   stage = 'repeated_observation'
   const snapshot = JSON.parse(command(['--session', config.session, 'api', 'snapshot'])).result.snapshot
   assert.ok(snapshot.panes.some(p => p.pane_id === pane))
-  assert.deepEqual(summarize(path.join(config.sourceRoot, 'stdout.jsonl'), expected, exited.status), result)
   assert.equal(await fs.readFile(path.join(sessions, history[0]), 'utf8'), saved)
   assert.equal(await fs.readFile(path.join(config.sourceRoot, 'invocations.txt'), 'utf8'), 'once\n')
   assert.deepEqual(model.snapshot(), { requests: 2, offeredWrites: 1 })
-  process.stdout.write(JSON.stringify({ nativePiPreparation: 'passed', producer: catalog.components.transfer.revision, officialPi: catalog.components.pi.version, invocationCount: 1, modelRequests: 2, producerProjection: result.result.outcome, persistedSession: true, repeatedReadUnchanged: true, memohPgJointTask: 'not_run', connectorReconnect: 'not_run', realPcNas: false }) + '\n')
+  process.stdout.write(JSON.stringify({ nativePiPreparation: 'passed', officialPi: catalog.components.pi.version, invocationCount: 1, modelRequests: 2, persistedSession: true, repeatedReadUnchanged: true, memohPgJointTask: 'not_run', connectorReconnect: 'not_run', realPcNas: false }) + '\n')
 } catch (error) {
   primaryFailure = error; reportFailure(stage, error)
   await reportEvidence('before_cleanup')

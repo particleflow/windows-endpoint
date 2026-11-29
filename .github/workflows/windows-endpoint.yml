@@ -188,9 +188,9 @@ jobs:
         run: |
           node ./official-smoke/producer-fixtures.mjs '${{ runner.temp }}/endpoint-transfer-source-build' ./producer-source
           if ($LASTEXITCODE -ne 0) { throw 'Producer native fixtures failed' }
-      - name: Prepare original-task workload with real Herdr and Pi plus fixed producer projection
+      - name: Prepare original-task workload with real Herdr and Pi
         shell: pwsh
-        run: ./official-smoke/host-tls.ps1 -BundleRoot '${{ runner.temp }}/endpoint explicit components' -Root '${{ runner.temp }}/endpoint native Pi workload' -UntrustedOnly -PiWorkload -ProducerSource ./producer-source
+        run: ./official-smoke/host-tls.ps1 -BundleRoot '${{ runner.temp }}/endpoint explicit components' -Root '${{ runner.temp }}/endpoint native Pi workload' -UntrustedOnly -PiWorkload
       - name: Verify production EXE explicit v2 route and same-task restart after lost replies
         shell: pwsh
         run: |

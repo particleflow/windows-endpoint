@@ -1,11 +1,10 @@
 # Bounded disposable native Runtime/Pi fixture supervisor. No trust operation.
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$BundleRoot, [Parameter(Mandatory=$true)][string]$Root, [switch]$UntrustedOnly, [switch]$PiWorkload, [switch]$NativeRuntime, [string]$RuntimePackage, [string]$RuntimeFileProbe, [string]$ProducerSource, [string]$CandidateRoot)
+param([Parameter(Mandatory=$true)][string]$BundleRoot, [Parameter(Mandatory=$true)][string]$Root, [switch]$UntrustedOnly, [switch]$PiWorkload, [switch]$NativeRuntime, [string]$RuntimePackage, [string]$RuntimeFileProbe, [string]$CandidateRoot)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable Windows GitHub runner required' }
 if (-not $UntrustedOnly -or ([bool]$NativeRuntime -eq [bool]$PiWorkload)) { throw 'Exactly one native Runtime or Pi scenario with no trust mutation is required' }
 if ($NativeRuntime -and -not $RuntimePackage) { throw 'Native Runtime requires its fixed package' }
-if ($PiWorkload -and -not $ProducerSource) { throw 'Pi workload requires its fixed producer source' }
 if ($CandidateRoot -and -not $NativeRuntime) { throw 'Packaged candidate requires the native Runtime scenario' }
 $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path.TrimEnd('\') + '\'
 $Root = [IO.Path]::GetFullPath($Root)
@@ -87,5 +86,4 @@ if ($NativeRuntime) { $scenarioArguments += (Resolve-Path -LiteralPath $RuntimeP
 $scenarioArguments += (Join-Path $Root 'data')
 if ($CandidateRoot) { $scenarioArguments += (Resolve-Path -LiteralPath $CandidateRoot).Path }
 if ($NativeRuntime -and $RuntimeFileProbe) { $scenarioArguments += (Resolve-Path -LiteralPath $RuntimeFileProbe).Path }
-if ($PiWorkload) { $scenarioArguments += (Resolve-Path -LiteralPath $ProducerSource).Path }
 Invoke-BoundedFixture -Stage 'native_host' -Program $node -Arguments $scenarioArguments -Seconds 300

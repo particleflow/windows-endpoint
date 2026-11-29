@@ -120,7 +120,22 @@ test('actual installer process reports unverified dependencies without installin
   assert.deepEqual(await fs.readFile(path.join(root,'config/endpoint.json')),configuration)
 })
 test('installed stable PowerShell entry runs and stops the real foreground observer after extraction is removed',async t=>{
-  const f=await fixture(t,true)
+  const fixtureCleanup=[]
+  let closeObserver
+  t.after(async()=>{
+    await closeObserver?.()
+    for(const cleanup of fixtureCleanup){
+      // Windows can briefly keep the executable mapped after the launcher closes.
+      for(let attempt=0;;attempt++){
+        try { await cleanup(); break }
+        catch(error){
+          if(error.code!=='EBUSY' || attempt===4) throw error
+          await delay(100*(attempt+1))
+        }
+      }
+    }
+  })
+  const f=await fixture({after: cleanup=>fixtureCleanup.push(cleanup)},true)
   const child=spawn(powershell,[...args(f),'-Action','Run'],{stdio:['pipe','pipe','pipe'],windowsHide:true})
   let output='',stderr='',closed=false,exitCode=null,exitSignal=null,spawnError=null
   child.stdout.on('data',c=>{output+=c});child.stderr.on('data',c=>{stderr+=c})
@@ -130,10 +145,14 @@ test('installed stable PowerShell entry runs and stops the real foreground obser
     resolve(code)
   }))
   const evidence=()=>JSON.stringify({powershell,closed,exitCode,exitSignal,spawnError,stdout:output,stderr})
-  t.after(async()=>{
-    try { if(!closed){const ok=await childExitDeadline(stopHost(child,done).then(()=>true),8000,false);if(!ok)child.kill()} }
-    finally { t.diagnostic(evidence()) }
-  })
+  closeObserver=async()=>{
+    try {
+      if(!closed){
+        const ok=await childExitDeadline(stopHost(child,done).then(()=>true),8000,false)
+        assert.equal(ok,true,'observer close required before fixture cleanup')
+      }
+    } finally { t.diagnostic(evidence()) }
+  }
   const deadline=Date.now()+15000
   while(Date.now()<deadline&&!output.includes('"phase":"running"')&&!closed)await delay(25)
   assert.ok(output.includes('"phase":"running"'),'installed entry must expose the live foreground observer: '+evidence())
