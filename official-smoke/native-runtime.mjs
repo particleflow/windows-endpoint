@@ -374,7 +374,7 @@ try {
     assert.equal(waiting.error_class, 'transient')
     assert.ok(Date.parse(waiting.next_due_at) >= earliestRetryAt)
     const journals = (await fs.readdir(queue)).filter(name => name.endsWith('.journal'))
-    assert.deepEqual(journals, [`${delivery}.journal`])
+    assert.deepEqual(journals, [createHash('sha256').update(delivery).digest('hex') + '.journal'])
     assert.equal(requests.length, 1)
   } finally {
     releaseResponse()
