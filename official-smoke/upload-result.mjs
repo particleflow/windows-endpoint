@@ -61,16 +61,57 @@ export function verifyRegistration(output, deliveryId) {
   throw new Error('registration_invalid')
 }
 
-function runFile(exe, args, env, input) {
+const stderrCategories = [
+  ['target_not_fresh_or_contained', /fixture target not fresh or not contained/i],
+  ['descriptor_conversion_failed', /fixture descriptor failed/i],
+  ['directory_creation_failed', /fresh fixture directory failed/i],
+  ['file_creation_failed', /fresh fixture file failed/i],
+  ['type_or_module_load_failed', /Add-Type|CompilerErrors|TypeNotFound|CouldNotAutoloadMatchingModule|Import-Module|could not (?:load|be loaded)/i],
+  ['command_or_script_not_found', /CommandNotFoundException|is not recognized|does not exist.+\.ps1|argument.+-File.+does not exist/i],
+  ['input_read_failed', /Get-Content|ConvertFrom-Json|GetFullPath|PathNotFound/i],
+]
+
+function summarizeStderr(stderr) {
+  const counts = {}
+  for (const line of stderr.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    let category
+    try {
+      const { privateFixtureStage: stage, state } = JSON.parse(line)
+      if (['compile', 'read_input', 'create'].includes(stage) && ['started', 'completed'].includes(state)) {
+        category = `${stage}_${state}`
+      }
+    } catch { /* Non-JSON diagnostics are classified by fixed patterns below. */ }
+    category ??= stderrCategories.find(([, pattern]) => pattern.test(line))?.[0] ?? 'other'
+    counts[category] = (counts[category] ?? 0) + 1
+  }
+  return counts
+}
+
+class SmokeFailure extends Error {
+  constructor(code, { status, stderr = '' } = {}) {
+    super(code)
+    this.code = code
+    this.details = { stderr: summarizeStderr(stderr) }
+    if (Number.isInteger(status)) this.details.exitCode = status
+  }
+}
+
+function runFile(exe, args, env, input, stage) {
   return new Promise((resolve, reject) => {
+    let stdinFailed = false
     const child = execFile(exe, args, {
       env, shell: false, windowsHide: true, timeout: 15000, maxBuffer: 64 * 1024,
-    }, (error, stdout) => {
-      if (!error) resolve({ status: 0, stdout })
-      else if (!error.killed && !error.signal && Number.isInteger(error.code)) resolve({ status: error.code, stdout })
-      else reject(error)
+    }, (error, stdout, stderr) => {
+      const result = { status: error ? error.code : 0, stdout, stderr }
+      if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') reject(new SmokeFailure(`${stage}_output_limit`, result))
+      else if (error?.killed) reject(new SmokeFailure(`${stage}_timeout`, result))
+      else if (error?.signal) reject(new SmokeFailure(`${stage}_signaled`, result))
+      else if (error && !Number.isInteger(error.code)) reject(new SmokeFailure(`${stage}_launch_failed`, result))
+      else if (!error && stdinFailed) reject(new SmokeFailure(`${stage}_stdin_failed`, result))
+      else resolve(result)
     })
-    child.stdin.on('error', reject)
+    child.stdin.on('error', () => { stdinFailed = true })
     child.stdin.end(input)
   })
 }
@@ -78,14 +119,22 @@ function runFile(exe, args, env, input) {
 async function createPrivateFixture(systemRoot, env, root, items) {
   const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const input = path.join(root, `endpoint-upload-input-${randomUUID()}.json`)
-  await writeFile(input, JSON.stringify({ root, items }), { flag: 'wx' })
   try {
-    const { status } = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-File',
-      fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', input], env)
-    assert.equal(status, 0)
-  } finally {
-    await rm(input)
+    await writeFile(input, JSON.stringify({ root, items }), { flag: 'wx' })
+  } catch {
+    throw new SmokeFailure('private_fixture_input_write_failed')
   }
+  let failure
+  try {
+    const result = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-File',
+      fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', input], env, undefined, 'private_fixture')
+    if (result.status !== 0) failure = new SmokeFailure('private_fixture_failed', result)
+  } catch (error) {
+    failure = error
+  }
+  try { await rm(input) }
+  catch { failure ??= new SmokeFailure('private_fixture_input_cleanup_failed') }
+  if (failure) throw failure
 }
 
 async function smoke(args) {
@@ -97,7 +146,7 @@ async function smoke(args) {
     const exe = path.resolve(args[0], 'transferqueue.exe')
     assert.ok((await stat(exe)).isFile())
 
-    code = 'fixture_setup_failed'
+    code = 'fixture_environment_failed'
     const systemRoot = process.env.SystemRoot
     const temp = tmpdir()
     const systemEnv = { SystemRoot: systemRoot, PATH: path.join(systemRoot, 'System32'), TMP: temp, TEMP: temp }
@@ -110,13 +159,16 @@ async function smoke(args) {
     const deliveryId = deliveryIdFor(record)
     const file = path.join(source, ...record.artifact.source_ref.split('/'))
 
+    code = 'fixture_protocol_setup_failed'
     const fixture = transferFixture(record, deliveryId, payload)
     server = createServer(fixture.handler)
+    code = 'fixture_loopback_listen_failed'
     await new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(0, '127.0.0.1', resolve)
     })
     const origin = `http://127.0.0.1:${server.address().port}`
+    code = 'private_fixture_unexpected_failure'
     await createPrivateFixture(systemRoot, systemEnv, temp, [
       { kind: 'directory', path: root },
       { kind: 'directory', path: config },
@@ -124,61 +176,76 @@ async function smoke(args) {
       { kind: 'file', path: path.join(config, 'transfer.json'), content: JSON.stringify({ version: 1, origin, source_root: source }) },
       { kind: 'file', path: path.join(config, 'device.credential'), content: 'synthetic-cli-device' },
     ])
+    code = 'fixture_source_directory_failed'
     await mkdir(path.dirname(file), { recursive: true })
+    code = 'fixture_source_write_failed'
     await writeFile(file, payload)
     const env = {
       ...systemEnv,
       HERDR_PLUGIN_CONFIG_DIR: config,
       HERDR_PLUGIN_STATE_DIR: state,
     }
-    const run = (action, input) => runFile(exe, ['-action', action], env, input)
+    const run = (action, input) => runFile(exe, ['-action', action], env, input, `producer_${action.replaceAll('-', '_')}`)
     const input = JSON.stringify(record)
 
-    const register = async () => {
-      const { status, stdout } = await run('enqueue-result', input)
-      assert.equal(status, 0)
-      verifyRegistration(stdout, deliveryId)
+    const register = async stage => {
+      const result = await run('enqueue-result', input)
+      if (result.status !== 0) throw new SmokeFailure(`${stage}_exit_failed`, result)
+      try { verifyRegistration(result.stdout, deliveryId) }
+      catch { throw new SmokeFailure(`${stage}_invalid`, result) }
     }
     const summary = async expected => {
-      const { status, stdout } = await run('lifecycle-summary')
-      assert.equal(status, 0)
-      assert.equal(JSON.parse(stdout).state, expected)
+      const result = await run('lifecycle-summary')
+      if (result.status !== 0) throw new SmokeFailure(`${expected}_summary_exit_failed`, result)
+      try { assert.equal(JSON.parse(result.stdout).state, expected) }
+      catch { throw new SmokeFailure(`${expected}_summary_invalid`, result) }
     }
 
     code = 'registration_failed'
-    await register()
+    await register('registration')
     code = 'replay_failed'
-    await register()
+    await register('replay')
     code = 'due_summary_failed'
     await summary('due')
 
-    code = 'advance_failed'
     const { stats } = fixture
     for (let attempt = 0; attempt < 120; attempt++) {
-      const { status, stdout } = await run('advance-results')
+      code = 'advance_failed'
+      const result = await run('advance-results')
+      const { status, stdout } = result
+      code = 'advance_fixture_request_invalid'
       assert.equal(stats.failures, 0)
       if (status !== 0) {
         // The fixture intentionally withholds the commit reply. The producer
         // can report a transient failure while it waits to resolve that commit.
-        assert.equal(status, 1)
+        if (status !== 1) throw new SmokeFailure('advance_exit_failed', result)
+        code = 'advance_commit_state_invalid'
         assert.equal(stats.commits, 1)
         assert.equal(stats.resolves, 0)
-        const decision = JSON.parse(stdout)
-        assert.equal(decision.state, 'waiting')
-        assert.equal(decision.error_class, 'transient')
+        try {
+          const decision = JSON.parse(stdout)
+          assert.equal(decision.state, 'waiting')
+          assert.equal(decision.error_class, 'transient')
+        } catch {
+          throw new SmokeFailure('advance_decision_invalid', result)
+        }
       }
       if (stats.commits && stats.resolves) break
       await delay(250)
     }
-    code = 'fixture_evidence_failed'
+    code = 'fixture_evidence_counts_invalid'
     const { creates, completes, commits, resolves, failures } = stats
     assert.deepEqual([creates, completes, commits, resolves, failures], [1, 1, 1, 1, 0])
+    code = 'fixture_uploaded_bytes_invalid'
     assert.deepEqual(fixture.snapshot().uploaded, payload)
     code = 'idle_summary_failed'
     await summary('idle')
 
     return { state: 'packaged_upload_verified', delivery_id: deliveryId, creates, completes, commits, resolves, failures }
-  } catch {
+  } catch (error) {
+    if (error instanceof SmokeFailure) {
+      return { state: 'packaged_upload_failed', code: error.code, stage: code, ...error.details }
+    }
     return { state: 'packaged_upload_failed', code }
   } finally {
     if (server?.listening) {
