@@ -1,14 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
-import {createHash,randomUUID} from 'node:crypto'
-import {recoverHost,recoveryConfigurationHash,nativeRecoveryEvidence,classifyRecoveryProcesses} from './host-recovery.mjs'
+import {randomUUID} from 'node:crypto'
+import {nativeRecoveryEvidence,classifyRecoveryProcesses,recoveryRunStart} from './host-recovery.mjs'
 import {nativeInstalledFixture} from './test-support/installed-fixture.mjs'
-import {acquireLeases,leaseKeys,StateStore} from './lifecycle.mjs'
 import {spawn,spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-const hash = v=>createHash('sha256').update(v).digest('hex')
 async function fixture(t) {
   const f=await nativeInstalledFixture(t),root=path.join(f.base,'host'),dir=path.join(root,'data/endpoint')
   await fs.mkdir(path.join(root,'config'),{recursive:true}); await fs.mkdir(dir,{recursive:true})
@@ -24,119 +23,8 @@ async function fixture(t) {
   await fs.mkdir(path.join(root,'logs/endpoint-host'),{recursive:true}); await fs.writeFile(path.join(root,'logs/endpoint-host',run+'.jsonl'),JSON.stringify({schema:1,runId:run,phase:'starting',at:status.updatedAt-10000})+'\n')
   const receipt=path.join(f.config.sourceRoot,'.memoh-computer/attempts/original/receipt.json')
   await fs.mkdir(path.dirname(receipt),{recursive:true});await fs.writeFile(receipt,'{"state":"unknown","prompt_submitted":false,"attempt":1,"pi_session":"original","receipt":"original"}')
-  const snapshot=path.join(f.config.herdrConfigRoot,'sessions',f.config.session,'session.json')
-  await fs.mkdir(path.dirname(snapshot),{recursive:true});await fs.writeFile(snapshot,JSON.stringify({version:3,workspaces:[{id:'original',tabs:[{panes:{p1:{cwd:f.config.sourceRoot}}}]}]}))
-  const options={root,expectedRun:run,expectedState:hash(raw),expectedConfiguration:recoveryConfigurationHash(c,r)}
-  const deps={inspect:async()=>({config:f.config,assertUnchanged(){}}),observe:async()=>({ownerVerified:true,oldHostAbsent:true,referencedProcessesAbsent:true})}
-  return {...f,root,dir,stateFile,statusFile,state,raw,status,receipt,snapshot,options,deps}
+  return {...f,root,stateFile,statusFile,status,raw,receipt}
 }
-async function runningFixture(t) {
- const f=await fixture(t)
- f.state.phase='running';f.state.attention=null
- f.raw=JSON.stringify(f.state);await fs.writeFile(f.stateFile,f.raw);f.options.expectedState=hash(f.raw)
- f.status.attention=null;await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- return f
-}
-test('stale running journal with confirmed original absence is rechecked without inventing a clean exit or replay',async t=>{
- const f=await runningFixture(t),receipt=await fs.readFile(f.receipt),snapshot=await fs.readFile(f.snapshot)
- const result=await recoverHost(f.options,f.deps)
- assert.equal(result.state,'infrastructure_rechecked');assert.equal(result.started,false);assert.equal(result.stopAuthority,false);assert.equal(result.businessReplayed,false)
- const saved=await new StateStore(f.dir,f.config.deviceId).load()
- assert.equal(saved.phase,'stopped');assert.equal(saved.attention,null)
- assert.equal(saved.infrastructureRecovery.previousPhase,'running');assert.equal(saved.infrastructureRecovery.previousAttention,null)
- assert.equal(await fs.readFile(path.join(f.dir,`lifecycle-before-recheck-${f.options.expectedState}.json`),'utf8'),f.raw)
- assert.deepEqual(await fs.readFile(f.receipt),receipt);assert.deepEqual(await fs.readFile(f.snapshot),snapshot)
- assert.equal(JSON.parse(await fs.readFile(f.statusFile)).phase,'running','cached observation is retained, not fabricated as a graceful stop')
- const before=await fs.readFile(f.stateFile)
- assert.equal((await recoverHost(f.options,f.deps)).state,'already_rechecked');assert.deepEqual(await fs.readFile(f.stateFile),before)
-})
-for(const kind of ['starting','stopping','stopped','other_attention','handoff','agent_history','later_rejected_launch','wrong_status_run','missing_log','wrong_log_run','late_log_start','caller_pid','live_lease','pid_reuse','related_component','unreadable_process','attempt_during_observation','component_before_publish'])test(`running-journal recheck preserves ${kind} rejection`,async t=>{
- const f=await runningFixture(t),log=path.join(f.root,'logs/endpoint-host',f.options.expectedRun+'.jsonl')
- let release
- if(['starting','stopping','stopped'].includes(kind)){f.state.phase=kind;await fs.writeFile(f.stateFile,JSON.stringify(f.state));f.options.expectedState=hash(JSON.stringify(f.state))}
- if(kind==='other_attention'){f.state.attention='transfer_feedback_unavailable';await fs.writeFile(f.stateFile,JSON.stringify(f.state));f.options.expectedState=hash(JSON.stringify(f.state))}
- if(kind==='handoff'){
-  const {payload}=JSON.parse(await fs.readFile(new URL('./test-support/handoff-v1.json',import.meta.url)))
-  payload.native.device_id=f.config.deviceId;payload.gate.device_id=f.config.deviceId
-  await new StateStore(f.dir,f.config.deviceId).recordHandoff(payload)
-  f.options.expectedState=hash(await fs.readFile(f.stateFile))
- }
- if(kind==='agent_history'){const s=JSON.parse(await fs.readFile(f.snapshot));s.workspaces[0].tabs[0].panes.p1.agent_session={value:'original'};await fs.writeFile(f.snapshot,JSON.stringify(s))}
- if(kind==='later_rejected_launch'){f.status.phase='stopped';f.status.attention='host_previous_runtime_uncertain';await fs.writeFile(f.statusFile,JSON.stringify(f.status))}
- if(kind==='wrong_status_run'){f.status.runId=randomUUID();await fs.writeFile(f.statusFile,JSON.stringify(f.status))}
- if(kind==='caller_pid'){f.status.pid=process.pid;await fs.writeFile(f.statusFile,JSON.stringify(f.status))}
- if(kind==='missing_log')await fs.unlink(log)
- if(['wrong_log_run','late_log_start'].includes(kind))await fs.writeFile(log,JSON.stringify({schema:1,runId:kind==='wrong_log_run'?randomUUID():f.options.expectedRun,phase:'starting',at:f.status.updatedAt+(kind==='late_log_start'?1:-1)})+'\n')
- if(kind==='live_lease')release=await acquireLeases([`host:${f.root}`,...leaseKeys(f.config)],f.dir)
- if(['pid_reuse','related_component','unreadable_process'].includes(kind))f.deps.observe=async()=>{
-  const record=kind==='pid_reuse'?{id:f.status.pid,parent:0,created:Date.now(),windowsSession:1,role:'other'}:
-   {id:f.status.pid+1,parent:0,created:Date.now(),windowsSession:1,role:kind==='unreadable_process'?'unknown':'pi',scope:'same',originalReference:kind==='related_component'}
-  const result=classifyRecoveryProcesses([record],{oldPid:f.status.pid,currentSession:1,runStart:f.status.updatedAt-10000})
-  assert.equal(result.absent,false)
-  throw Object.assign(new Error('native evidence rejected'),{code:'host_recovery_process_evidence_unavailable'})
- }
- if(kind==='attempt_during_observation')f.deps.observe=async()=>{await fs.appendFile(f.receipt,'\n');return {ownerVerified:true,oldHostAbsent:true,referencedProcessesAbsent:true}}
- if(kind==='component_before_publish'){let n=0;f.deps.observe=async()=>{if(++n===3)throw Object.assign(new Error('owned process appeared'),{code:'host_recovery_process_evidence_unavailable'});return {ownerVerified:true,oldHostAbsent:true,referencedProcessesAbsent:true}}}
- const state=await fs.readFile(f.stateFile),receipt=await fs.readFile(f.receipt)
- try{await assert.rejects(recoverHost(f.options,f.deps))}finally{await release?.()}
- assert.deepEqual(await fs.readFile(f.stateFile),state)
- if(kind!=='attempt_during_observation')assert.deepEqual(await fs.readFile(f.receipt),receipt)
- assert.equal(JSON.parse(await fs.readFile(f.receipt)).state,'unknown')
-})
-test('running recovery record validation does not accept a different prior attention or an invented phase',async t=>{
- const f=await runningFixture(t);await recoverHost(f.options,f.deps)
- const store=new StateStore(f.dir,f.config.deviceId),saved=await store.load()
- for(const record of [{...saved.infrastructureRecovery,previousAttention:'herdr_observation_unknown'},{...saved.infrastructureRecovery,previousPhase:'starting'}]){
-  await fs.writeFile(f.stateFile,JSON.stringify({...saved,infrastructureRecovery:record}))
-  await assert.rejects(store.load(),{code:'lifecycle_recovery_mismatch'})
- }
-})
-test('explicit recheck retains original unknown attempt, journal backup and ordinary workspace; repeat does not write',async t=>{
- const f=await fixture(t),before=await fs.readFile(f.receipt),snapshot=await fs.readFile(f.snapshot)
- const result=await recoverHost(f.options,f.deps);assert.equal(result.state,'infrastructure_rechecked');assert.equal(result.started,false);assert.equal(result.businessReplayed,false)
- const saved=JSON.parse(await fs.readFile(f.stateFile));assert.equal(saved.phase,'stopped');assert.equal(saved.attention,null);assert.deepEqual(saved.restarts,[100]);assert.equal(saved.sessionContinuation.ordinary,true)
- assert.equal(await fs.readFile(path.join(f.dir,`lifecycle-before-recheck-${f.options.expectedState}.json`),'utf8'),f.raw)
- assert.deepEqual(await fs.readFile(f.receipt),before);assert.deepEqual(await fs.readFile(f.snapshot),snapshot)
- const after=await fs.readFile(f.stateFile);assert.equal((await recoverHost(f.options,f.deps)).state,'already_rechecked');assert.deepEqual(await fs.readFile(f.stateFile),after)
-})
-for(const change of ['wrong_run','wrong_config','wrong_state','live_pid','wrong_attention','handoff','agent_history','process_unknown','herdr_present','attempt_changed','config_changed','state_changed','run_log_changed','attempt_changes_during_probe'])test(`recheck refuses ${change} without erasing prior evidence`,async t=>{
- const f=await fixture(t)
- if(change==='wrong_run') f.options.expectedRun=randomUUID()
- if(change==='wrong_config') f.options.expectedConfiguration='b'.repeat(64)
- if(change==='wrong_state') f.options.expectedState='b'.repeat(64)
- if(change==='live_pid'){f.status.pid=process.pid;await fs.writeFile(f.statusFile,JSON.stringify(f.status))}
- if(change==='wrong_attention'){f.state.attention='transfer_permission';await fs.writeFile(f.stateFile,JSON.stringify(f.state));f.options.expectedState=hash(JSON.stringify(f.state))}
- if(change==='handoff'){f.state.handoff={invalid:true};await fs.writeFile(f.stateFile,JSON.stringify(f.state));f.options.expectedState=hash(JSON.stringify(f.state))}
- if(change==='agent_history'){const s=JSON.parse(await fs.readFile(f.snapshot));s.workspaces[0].tabs[0].panes.p1.agent_session={value:'original'};await fs.writeFile(f.snapshot,JSON.stringify(s))}
- if(['process_unknown','herdr_present'].includes(change))f.deps.observe=async()=>{throw Object.assign(new Error('unavailable'),{code:'host_recovery_process_evidence_unavailable'})}
- if(change==='attempt_changed')f.deps.checkpoint=async phase=>{if(phase==='backup_synced')await fs.writeFile(f.receipt,'CHANGED BY ORIGINAL OWNER')}
- if(change==='config_changed')f.deps.checkpoint=async phase=>{if(phase==='before_publish')await fs.appendFile(path.join(f.root,'config/endpoint.json'),' ')}
- if(change==='state_changed')f.deps.checkpoint=async phase=>{if(phase==='before_publish')await fs.appendFile(f.stateFile,' ')}
- if(change==='run_log_changed')f.deps.checkpoint=async phase=>{if(phase==='before_publish')await fs.appendFile(path.join(f.root,'logs/endpoint-host',f.options.expectedRun+'.jsonl'),' ')}
- if(change==='attempt_changes_during_probe')f.deps.observe=async()=>{await fs.writeFile(f.receipt,'CHANGED WHILE CIM WAS READING')}
- const original=await fs.readFile(f.stateFile)
- await assert.rejects(recoverHost(f.options,f.deps))
- assert.deepEqual(await fs.readFile(f.stateFile),change==='state_changed'?Buffer.concat([original,Buffer.from(' ')]):original)
-})
-test('actual component/host lease prevents recheck',async t=>{
- const f=await fixture(t),release=await acquireLeases([`host:${f.root}`,...leaseKeys(f.config)],f.dir)
- try{await assert.rejects(recoverHost(f.options,f.deps),{code:'endpoint_already_owned'});assert.equal(await fs.readFile(f.stateFile,'utf8'),f.raw)}finally{await release()}
-})
-for(const phase of ['backup','publish','after_publish'])test(`persistence ${phase} failure preserves backup and supports honest outcome readback`,async t=>{
- const f=await fixture(t)
- if(phase==='backup')f.deps.io={...fs,open:async()=>{throw Object.assign(new Error('read only'),{code:'EACCES'})}}
- else if(phase==='publish')f.deps.io={...fs,rename:async()=>{throw Object.assign(new Error('full'),{code:'ENOSPC'})}}
- else f.deps.io={...fs,rename:async(a,b)=>{await fs.rename(a,b);throw new Error('response lost')}}
- await assert.rejects(recoverHost(f.options,f.deps))
- if(phase==='after_publish')assert.equal((await recoverHost(f.options,f.deps)).state,'already_rechecked')
- else assert.equal(await fs.readFile(f.stateFile,'utf8'),f.raw)
- assert.equal(JSON.parse(await fs.readFile(f.receipt)).state,'unknown')
-})
-test('process termination after backup leaves original journal; later recheck can continue',async t=>{
- const f=await fixture(t);f.deps.checkpoint=async phase=>{if(phase==='backup_synced')throw new Error('synthetic termination boundary')}
- await assert.rejects(recoverHost(f.options,f.deps));assert.equal(await fs.readFile(f.stateFile,'utf8'),f.raw)
- delete f.deps.checkpoint;assert.equal((await recoverHost(f.options,f.deps)).state,'infrastructure_rechecked')
-})
 if (process.platform === 'win32') test('native read-only owner/process probe accepts an exited child and rejects a live PID on Windows', {timeout:60000}, async t=>{
  const f=await fixture(t)
  // Use the actual installed Node and inert nonexistent official paths. No Herdr
@@ -161,8 +49,7 @@ if (process.platform === 'win32') test('native read-only owner/process probe acc
  const made=spawnSync(ps,['-NoProfile','-NonInteractive','-File',fileURLToPath(new URL('./official-smoke/private-fixture.ps1',import.meta.url)),'-InputFile',input],{encoding:'utf8',timeout:30000,maxBuffer:4096})
  assert.equal(made.status,0,'create only fresh private probe files')
 
- // Helper succeeds, then the inert Herdr command fails; this is not real Herdr qualification.
- await assert.rejects(nativeRecoveryEvidence({config,status:f.status,files}),error=>{ assert.equal(error.code,'herdr_observation_unknown',`probe stage: ${error.evidenceStage || 'herdr_status'}; reason: ${error.processReason}; blocking: ${JSON.stringify(error.blockingProcess)}`); return true })
+ assert.equal((await nativeRecoveryEvidence({config,status:f.status,files})).herdrAbsent,true)
  await assert.rejects(nativeRecoveryEvidence({config,status:{...f.status,pid:process.pid},files}),{code:'host_recovery_process_evidence_unavailable'})
  const marker=path.join(config.herdrConfigRoot,'sessions',config.session,'herdr.sock')
  await fs.mkdir(path.dirname(marker),{recursive:true})
@@ -171,16 +58,6 @@ if (process.platform === 'win32') test('native read-only owner/process probe acc
  await assert.rejects(nativeRecoveryEvidence({config,status:f.status,files}),{code:'host_recovery_herdr_marker_owner_present'})
  assert.equal(await fs.readFile(marker,'utf8'),generation,'live marker owner is never stopped or unlinked')
 })
-if(process.platform === 'win32')test('actual recovery process exit after durable backup does not publish or replay; same evidence retries safely',async t=>{
- const f=await fixture(t),entry=new URL('./host-recovery.mjs',import.meta.url).href
- const code=`import {recoverHost} from ${JSON.stringify(entry)}; await recoverHost(${JSON.stringify(f.options)}, {inspect:async()=>({config:${JSON.stringify(f.config)},assertUnchanged(){}}),observe:async()=>{},checkpoint:async phase=>{if(phase==='backup_synced')process.exit(73)}})`
- const child=spawn(process.execPath,['--input-type=module','-e',code],{stdio:['ignore','ignore','pipe']})
- const timer=setTimeout(()=>child.kill(),10000)
- const status=await new Promise(resolve=>child.once('exit',resolve));clearTimeout(timer);assert.equal(status,73)
- assert.equal(await fs.readFile(f.stateFile,'utf8'),f.raw);assert.equal(JSON.parse(await fs.readFile(f.receipt)).state,'unknown')
- assert.equal((await recoverHost(f.options,f.deps)).state,'infrastructure_rechecked')
-})
-
 const scopeContext={oldPid:100,currentSession:1,runStart:1000}
 const scopeAnchor={id:50,parent:4,created:500,windowsSession:1,role:'other'}
 const externalHerdr={id:200,parent:50,created:2000,windowsSession:1,role:'herdr',scope:'different_session',ownerCurrent:true,originalReference:false}
@@ -273,10 +150,15 @@ if(process.platform === 'win32')test('native scoped probe excludes a live unrela
  async function candidate(dir,expected) {
   const child=spawn(process.execPath,[f.p.pi,...(dir === null ? ['--continue'] : ['--session-dir',dir])],{stdio:'ignore'})
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject)})
-  try{await assert.rejects(nativeRecoveryEvidence({config,status:f.status,files}),error=>{assert.equal(error.code,expected,`scope probe stage: ${error.evidenceStage}; reason: ${error.processReason}; blocking: ${JSON.stringify(error.blockingProcess)}`);if(expected === 'host_recovery_process_evidence_unavailable')assert.equal(error.processReason,'original_process_reference');assert.equal(child.exitCode,null,'scope probe must preserve its live unrelated child');return true})}
+  try {
+    const evidence=nativeRecoveryEvidence({config,status:f.status,files})
+    if(expected) await assert.rejects(evidence,{code:expected,processReason:'original_process_reference'})
+    else assert.equal((await evidence).herdrAbsent,true)
+    assert.equal(child.exitCode,null,'scope probe preserves the original child')
+  }
   finally {if(child.exitCode === null){const closed=new Promise(resolve=>child.once('exit',resolve));child.kill();await closed}}
  }
- await candidate(null, 'herdr_observation_unknown')
+ await candidate(null, null)
  await candidate(path.join(f.config.sourceRoot,'.memoh-computer/sessions/original'), 'host_recovery_process_evidence_unavailable')
 })
 test('older recovery caller requires a real child edge, distinct scope and Windows session; an arbitrary earlier orphan stays unknown',()=>{
@@ -287,6 +169,19 @@ test('older recovery caller requires a real child edge, distinct scope and Windo
  assert.equal(classifyRecoveryProcesses([{...priorCaller,originalReference:true},invoker],{...scopeContext,recoveryPid:70}).absent,false)
  assert.equal(classifyRecoveryProcesses([{...priorCaller,role:'unknown'},invoker],{...scopeContext,recoveryPid:70}).absent,false)
  assert.equal(classifyRecoveryProcesses([{...priorCaller,created:4000},invoker],{...scopeContext,recoveryPid:70}).absent,false)
+})
+
+test('recovery start evidence prefers the run log and only accepts matching preflight records', async t => {
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'endpoint-run-start-')), status={runId:randomUUID(),updatedAt:300}
+ t.after(() => fs.rm(dir,{recursive:true,force:true}))
+ assert.equal(await recoveryRunStart(dir,status),null)
+ const file=path.join(dir,'preflight.jsonl'), row={schema:1,runId:status.runId,at:200,reason:'runtime_input_missing'}
+ await fs.writeFile(file,JSON.stringify({...row,runId:randomUUID()})+'\n')
+ assert.equal(await recoveryRunStart(dir,status),null)
+ await fs.appendFile(file,JSON.stringify(row)+'\n')
+ assert.equal(await recoveryRunStart(dir,status),200)
+ await fs.writeFile(path.join(dir,`${status.runId}.jsonl`),JSON.stringify({...row,phase:'starting',at:100})+'\n{}\n')
+ assert.equal(await recoveryRunStart(dir,status),100)
 })
 
 const originalRunStart=Date.parse('2020-01-06T12:00:00.000Z')
@@ -307,6 +202,7 @@ for(const [name,record,extra] of [
  ['observed original-root ancestor',{...preexistingOrphan,parent:200},[{id:200,parent:999,created:preexistingOrphan.created-1,role:'node',originalReference:true}]],
 ])test(`preexisting generic entry cannot waive ${name}`,()=>{
  const result=classifyRecoveryProcesses([record,...extra],{oldPid:100,currentSession:1,runStart:name==='unknown start time'?null:originalRunStart})
+ if(name==='unknown start time') assert.equal(result.reason,'process_ancestry_unknown_or_related')
  assert.equal(result.absent,false)
 })
 if(process.platform === 'win32')test('native orphaned generic script predating the run is left live; an original root argument still blocks',{timeout:90000},async t=>{
@@ -331,12 +227,10 @@ if(process.platform === 'win32')test('native orphaned generic script predating t
      await wait(async()=>{try{return await fs.readFile(ready,'utf8')==='ready'}catch{return false}})
      const started=Date.now();f.status.updatedAt=started
      await fs.writeFile(files.status,JSON.stringify(f.status))
-     await fs.writeFile(path.join(f.root,'logs/endpoint-host',f.options.expectedRun+'.jsonl'),JSON.stringify({schema:1,runId:f.options.expectedRun,phase:'starting',at:started})+'\n')
-     await assert.rejects(nativeRecoveryEvidence({config,status:f.status,files}),error=>{
-       assert.equal(error.code,related?'host_recovery_process_evidence_unavailable':'herdr_observation_unknown',`orphan stage: ${error.evidenceStage}; reason: ${error.processReason}; pid: ${JSON.stringify(error.blockingProcess)}`)
-       if(related)assert.equal(error.processReason,'original_process_reference')
-       return true
-     })
+     await fs.writeFile(path.join(f.root,'logs/endpoint-host',f.status.runId+'.jsonl'),JSON.stringify({schema:1,runId:f.status.runId,phase:'starting',at:started})+'\n')
+     const evidence=nativeRecoveryEvidence({config,status:f.status,files})
+     if(related) await assert.rejects(evidence,{code:'host_recovery_process_evidence_unavailable',processReason:'original_process_reference'})
+     else assert.equal((await evidence).herdrAbsent,true)
      assert.doesNotThrow(()=>process.kill(pid,0),'recovery must leave the unrelated and related orphan untouched')
      assert.equal(await fs.readFile(f.stateFile,'utf8'),f.raw)
      assert.equal(JSON.parse(await fs.readFile(f.receipt)).state,'unknown')
@@ -347,118 +241,4 @@ if(process.platform === 'win32')test('native orphaned generic script predating t
    }
  }
  await orphan(false);await orphan(true)
-})
-
-async function stoppedObservationFixture(t) {
- const f=await fixture(t)
- f.state.phase='stopped';f.raw=JSON.stringify(f.state)
- await fs.writeFile(f.stateFile,f.raw);f.options.expectedState=hash(f.raw)
- f.status.phase='stopped';f.status.attention='herdr_observation_unknown'
- await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- return f
-}
-test('controlled old-host stop retaining observation attention can use the same absence-proven recovery without replay',async t=>{
- const f=await stoppedObservationFixture(t),receipt=await fs.readFile(f.receipt),snapshot=await fs.readFile(f.snapshot),status=await fs.readFile(f.statusFile)
- const result=await recoverHost(f.options,f.deps)
- assert.equal(result.state,'infrastructure_rechecked');assert.equal(result.started,false);assert.equal(result.businessReplayed,false)
- const saved=await new StateStore(f.dir,f.config.deviceId).load()
- assert.equal(saved.infrastructureRecovery.previousPhase,'stopped');assert.equal(saved.infrastructureRecovery.previousAttention,'herdr_observation_unknown')
- assert.equal(saved.attention,null);assert.equal(saved.phase,'stopped')
- assert.equal(await fs.readFile(path.join(f.dir,`lifecycle-before-recheck-${f.options.expectedState}.json`),'utf8'),f.raw)
- assert.deepEqual(await fs.readFile(f.receipt),receipt);assert.deepEqual(await fs.readFile(f.snapshot),snapshot);assert.deepEqual(await fs.readFile(f.statusFile),status)
- assert.equal((await recoverHost(f.options,f.deps)).state,'already_rechecked')
-})
-for(const kind of ['running_status','different_attention','related_process','unknown_process','changed_state'])test(`stopped observation recovery refuses ${kind}`,async t=>{
- const f=await stoppedObservationFixture(t)
- if(kind==='running_status')f.status.phase='running'
- if(kind==='different_attention')f.status.attention='connector_authentication_required'
- await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- if(['related_process','unknown_process'].includes(kind))f.deps.observe=async()=>{throw Object.assign(new Error('native absence unverified'),{code:'host_recovery_process_evidence_unavailable'})}
- if(kind==='changed_state')f.deps.checkpoint=async stage=>{if(stage==='before_publish')await fs.appendFile(f.stateFile,' ')}
- const before=await fs.readFile(f.stateFile),receipt=await fs.readFile(f.receipt)
- await assert.rejects(recoverHost(f.options,f.deps))
- assert.deepEqual(await fs.readFile(f.stateFile),kind==='changed_state'?Buffer.concat([before,Buffer.from(' ')]):before)
- assert.deepEqual(await fs.readFile(f.receipt),receipt)
-})
-async function connectorStopUnknownFixture(t,phase='needs_attention'){
- const f=await fixture(t)
- f.state.attention='connector_stop_unknown'
- if(phase==='stopped')f.state.phase='stopped'
- f.raw=JSON.stringify(f.state)
- await fs.writeFile(f.stateFile,f.raw);f.options.expectedState=hash(f.raw)
- f.status.phase=phase==='stopped'?'stopped':'stop_failed';f.status.attention='connector_stop_unknown'
- await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- return f
-}
-test('stop-wedge journal with connector_stop_unknown is reconciled by absence-proven recovery and reloads',async t=>{
- const f=await connectorStopUnknownFixture(t)
- const result=await recoverHost(f.options,f.deps)
- assert.equal(result.state,'infrastructure_rechecked');assert.equal(result.started,false);assert.equal(result.businessReplayed,false)
- const saved=await new StateStore(f.dir,f.config.deviceId).load()
- assert.equal(saved.phase,'stopped');assert.equal(saved.attention,null)
- assert.equal(saved.infrastructureRecovery.previousPhase,'needs_attention');assert.equal(saved.infrastructureRecovery.previousAttention,'connector_stop_unknown')
- assert.equal(await fs.readFile(path.join(f.dir,`lifecycle-before-recheck-${f.options.expectedState}.json`),'utf8'),f.raw)
- assert.equal((await recoverHost(f.options,f.deps)).state,'already_rechecked')
-})
-test('journal already stopped while retaining connector_stop_unknown is equally eligible',async t=>{
- const f=await connectorStopUnknownFixture(t,'stopped')
- assert.equal((await recoverHost(f.options,f.deps)).state,'infrastructure_rechecked')
- const saved=await new StateStore(f.dir,f.config.deviceId).load()
- assert.equal(saved.infrastructureRecovery.previousPhase,'stopped');assert.equal(saved.infrastructureRecovery.previousAttention,'connector_stop_unknown')
-})
-for(const kind of ['starting_status','different_attention','unknown_process','changed_state'])test(`connector stop recovery refuses ${kind}`,async t=>{
- const f=await connectorStopUnknownFixture(t)
- if(kind==='starting_status')f.status.phase='starting'
- if(kind==='different_attention')f.status.attention='connector_authentication_required'
- await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- if(kind==='unknown_process')f.deps.observe=async()=>{throw Object.assign(new Error('native absence unverified'),{code:'host_recovery_process_evidence_unavailable'})}
- if(kind==='changed_state')f.deps.checkpoint=async stage=>{if(stage==='before_publish')await fs.appendFile(f.stateFile,' ')}
- const before=await fs.readFile(f.stateFile)
- await assert.rejects(recoverHost(f.options,f.deps))
- assert.deepEqual(await fs.readFile(f.stateFile),kind==='changed_state'?Buffer.concat([before,Buffer.from(' ')]):before)
-})
-for(const statusPhase of ['running','stopping','failed'])test(`connector stop recovery accepts a ${statusPhase} host status`,async t=>{
- const f=await connectorStopUnknownFixture(t)
- f.status.phase=statusPhase;await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- assert.equal((await recoverHost(f.options,f.deps)).state,'infrastructure_rechecked')
- assert.equal((await new StateStore(f.dir,f.config.deviceId).load()).infrastructureRecovery.previousPhase,'needs_attention')
-})
-test('status failed also pairs with a journal already stopped on connector_stop_unknown',async t=>{
- const f=await connectorStopUnknownFixture(t,'stopped')
- f.status.phase='failed';await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- assert.equal((await recoverHost(f.options,f.deps)).state,'infrastructure_rechecked')
- assert.equal((await new StateStore(f.dir,f.config.deviceId).load()).infrastructureRecovery.previousPhase,'stopped')
-})
-test('invalid-input stop retries re-publish host-status alone and keep the wedge eligible',async t=>{
- const f=await connectorStopUnknownFixture(t)
- // Field sequence 2026-10-31: the first failed stop paired the journal and the
- // status file on connector_stop_unknown; each later stdin stop retry judged
- // invalid input then updated only host-status attention, not the journal.
- f.status.attention='host_control_input_invalid';await fs.writeFile(f.statusFile,JSON.stringify(f.status))
- assert.equal((await recoverHost(f.options,f.deps)).state,'infrastructure_rechecked')
- const saved=await new StateStore(f.dir,f.config.deviceId).load()
- assert.equal(saved.infrastructureRecovery.previousAttention,'connector_stop_unknown')
- assert.equal(saved.infrastructureRecovery.previousPhase,'needs_attention')
- const foreign=await connectorStopUnknownFixture(t)
- foreign.status.attention='connector_authentication_required';await fs.writeFile(foreign.statusFile,JSON.stringify(foreign.status))
- await assert.rejects(recoverHost(foreign.options,foreign.deps),{code:'host_recovery_status_not_eligible'})
-})
-test('status failed is not accepted for the other eligible journal kinds',async t=>{
- for(const f of [await runningFixture(t),await stoppedObservationFixture(t)]) {
-  f.status.phase='failed';f.status.attention=f.state.attention
-  await fs.writeFile(f.statusFile,JSON.stringify(f.status))
-  await assert.rejects(recoverHost(f.options,f.deps),{code:'host_recovery_status_not_eligible'})
- }
-})
-test('connector stop recovery keeps the handoff and live-lease guards',async t=>{
- const handoff=await connectorStopUnknownFixture(t)
- const {payload}=JSON.parse(await fs.readFile(new URL('./test-support/handoff-v1.json',import.meta.url)))
- payload.native.device_id=handoff.config.deviceId;payload.gate.device_id=handoff.config.deviceId
- await new StateStore(handoff.dir,handoff.config.deviceId).recordHandoff(payload)
- handoff.options.expectedState=hash(await fs.readFile(handoff.stateFile))
- await assert.rejects(recoverHost(handoff.options,handoff.deps),{code:'host_recovery_state_not_eligible'})
- const lease=await connectorStopUnknownFixture(t)
- const release=await acquireLeases([`host:${lease.root}`,...leaseKeys(lease.config)],lease.dir)
- try{await assert.rejects(recoverHost(lease.options,lease.deps),{code:'endpoint_already_owned'})}
- finally{await release()}
 })

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { once } from 'node:events'
 import { inspectInstalled, inspectInstalledTransfer, compareProducerTarget, validateInstalledConfiguration, installedDoctor } from './installed.mjs'
 import { catalog, digest, validateConfig, managedEnvironment, programPaths, configure, main, transferLocations, transferEnvironment, validateTransferConfiguration, componentRoots, connectorConfigReference, installationReferences, launchPlan } from './endpoint.mjs'
 import { validateRuntimeRequest, createExplicitRuntime } from './runtime.mjs'
@@ -91,12 +90,10 @@ test('native Runtime references retain official programs and external state with
   assert.equal(JSON.stringify(f.config), original)
 })
 
-test('native preflight requires a safe existing enrollment and suspends same-run enrollment changes', async t => {
+test('native preflight requires a safe existing enrollment', async t => {
   const f = await nativeInstalledFixture(t), file = f.config.connector.enrollmentFile
   const first = await inspectInstalled(f.config, f.run)
   await fs.appendFile(file, ' CHANGED')
-  assert.throws(first.assertUnchanged, { code: 'installation_changed_restart_required' })
-  first.assertUnchanged('connector') // ownership-bound cleanup never reads replacement credentials
   await fs.writeFile(file, '')
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'connector_authentication_required' })
   await fs.rm(file)
@@ -124,7 +121,7 @@ test('native candidate supplies its colocated Runtime without saving a version-s
   assert.equal(JSON.parse(await fs.readFile(destination)).programs.connectorPackage, undefined)
 })
 
-test('native mode follows only official current selection on fresh check while freezing a running generation', async t => {
+test('native mode follows only official current selection on each fresh check', async t => {
   const f = await nativeInstalledFixture(t), standalone = path.join(f.base, 'official-herdr/packages/standalone')
   const firstRelease = path.join(standalone, 'releases/0.9.5-windows-x86_64'), secondRelease = path.join(standalone, 'releases/0.9.6-windows-x86_64')
   f.config.programs.herdr = path.join(firstRelease, 'herdr.exe'); f.p.herdr = f.config.programs.herdr
@@ -133,8 +130,6 @@ test('native mode follows only official current selection on fresh check while f
   await fs.symlink(firstRelease, current, 'junction')
   const first = await inspectInstalled(f.config, f.run)
   await fs.unlink(current); await fs.symlink(secondRelease, current, 'junction')
-  assert.throws(first.assertUnchanged, { code: 'installation_changed_restart_required' })
-  first.assertUnchanged('connector')
   f.p.herdr = path.join(secondRelease, 'herdr.exe'); f.versions.herdr = '0.9.6'
   const rechecked = await inspectInstalled(f.config, f.run)
   assert.equal(rechecked.herdrSource, 'official_current_selection'); assert.equal(rechecked.config.programs.herdr, f.p.herdr)
@@ -208,19 +203,8 @@ test('official compatible version changes are redetected on a fresh check withou
   f.versions.herdr = '0.9.6'; f.versions.pi = '1.3.0'
   await f.write(f.p.herdr, 'UPDATED INERT OFFICIAL PROGRAM FIXTURE')
   await f.write(path.join(f.config.programs.piPackage, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.3.0' }))
-  assert.throws(first.assertUnchanged, { code: 'installation_changed_restart_required' })
-  first.assertUnchanged('connector') // unchanged connector cleanup remains possible
   const next = await inspectInstalled(f.config, f.run)
   assert.equal(next.versions.herdr, '0.9.6'); assert.equal(next.versions.pi, '1.3.0')
-  assert.notEqual(next.hashes.herdr, first.hashes.herdr)
-})
-test('same-version replacement and package closure changes suspend a running installation', async t => {
-  const f = await nativeInstalledFixture(t), first = await inspectInstalled(f.config, f.run)
-  await f.write(path.join(f.config.programs.piPackage, 'new-helper.js'), 'NEW INERT CODE')
-  assert.throws(first.assertUnchanged, { code: 'installation_changed_restart_required' })
-  const next = await inspectInstalled(f.config, f.run)
-  await f.write(f.p.pi, 'REPLACED SAME VERSION')
-  assert.throws(next.assertUnchanged, { code: 'installation_changed_restart_required' })
 })
 test('unsafe or missing references fail before any program is invoked', async t => {
   const f = await nativeInstalledFixture(t)
@@ -267,14 +251,56 @@ test('producer existing target profile mismatch cannot be called a shared task c
   for (const target of [{ ...f.target, bash_path: f.p.node }, { ...f.target, session: 'default' }, { ...f.target, agent: { ...f.target.agent, config_dir: f.config.sourceRoot } }, { ...f.target, agent: { ...f.target.agent, path: 'foreign-path' } }]) assert.throws(() => compareProducerTarget(f.config, target))
   assert.equal(compareProducerTarget(f.config, { ...f.target, agent: { ...f.target.agent, path: managedEnvironment(f.config).PATH } }).state, 'configuration_matches')
 })
-test('native driver uses referenced paths and changed programs fail before invoking status', async t => {
-  const f = await nativeInstalledFixture(t), p = programPaths(f.config)
-  const driver = new NativeDriver(f.config, { checkPrograms: () => { throw new LifecycleError('installation_changed_restart_required') } })
-  assert.equal(driver.herdr, p.herdr); assert.equal(driver.node, p.node); assert.equal(driver.connector, p.connector)
-  assert.throws(() => driver.hostStatus(), { code: 'installation_changed_restart_required' })
-  await assert.rejects(driver.observeHostStatus(), { code: 'installation_changed_restart_required' })
-  assert.equal(driver.children.size, 0)
+test('producer target check ignores a registered work_dir that is absent or differs from the local task root', async t => {
+  const f = await nativeInstalledFixture(t)
+  assert.equal(compareProducerTarget(f.config, f.target).state, 'configuration_matches')
+  assert.equal(compareProducerTarget(f.config, { ...f.target, work_dir: path.join(f.base, 'other-work') }).state, 'configuration_matches')
 })
+test('producer target check still rejects another device, instance, session or Bash path', async t => {
+  const f = await nativeInstalledFixture(t)
+  for (const target of [{ ...f.target, device_id: randomUUID() }, { ...f.target, instance_id: 'other-programs' }, { ...f.target, session: 'default' }, { ...f.target, bash_path: f.p.node }]) {
+    assert.throws(() => compareProducerTarget(f.config, target), { code: 'producer_target_mismatch' })
+  }
+  assert.equal(compareProducerTarget(f.config, f.target).state, 'configuration_matches')
+})
+test('N1 a Pi installation tree edit leaves the same host running across health probes', async t => {
+  const f = await nativeInstalledFixture(t)
+  const { default: childProcess } = await import('node:child_process')
+  const { syncBuiltinESMExports } = await import('node:module')
+  const { promisify } = await import('node:util')
+  const originalExec = childProcess.execFile
+  childProcess.execFile = Object.assign(() => assert.fail('unexpected native subprocess'), {
+    [promisify.custom]: async (file, args, { env }) => ({ stdout: f.run(file, args, env) }),
+  })
+  syncBuiltinESMExports()
+  t.after(() => { childProcess.execFile = originalExec; syncBuiltinESMExports() })
+  const { ForegroundHost } = await import('./host.mjs')
+  const root = path.join(f.base, 'host')
+  await f.write(path.join(root, 'config/endpoint.json'), JSON.stringify(f.config))
+  let probes = 0
+  const host = new ForegroundHost({ root, createTestRuntime: async ({ stateDirectory }) => {
+    const runtime = await createExplicitRuntime({ config: f.config, stateDirectory, request: { schema: 2, mode: 'existing-installations', transfer: 'disabled' } })
+    const driver = runtime.driver, children = new Set()
+    driver.pingHerdr = async () => { probes++; return { running: children.has('herdr'), version: f.versions.herdr, endpoint_compatible: true } }
+    driver.alive = component => children.has(component)
+    driver.start = async component => { children.add(component) }
+    driver.stop = async component => { children.delete(component) }
+    driver.connectorStatus = async () => ({ state: 'online' })
+    return runtime
+  } })
+  try {
+    await host.start()
+    assert.equal(host.snapshot().componentLifecycle?.phase, 'running')
+    assert.equal(host.snapshot().attention, null)
+    const { runId } = host.snapshot(), initialProbes = probes
+    await f.write(path.join(f.config.programs.piPackage, 'new-helper.js'), 'INERT PI TREE CHANGE')
+    for (let i = 0; i < 4; i++) await host.tick()
+    assert.equal(host.snapshot().runId, runId)
+    assert.equal(host.snapshot().phase, 'running')
+    assert.equal(probes, initialProbes + 4)
+  } finally { if (host.release) await host.stop() }
+})
+
 test('reference activation is explicit and transfer cannot be enabled through an unqualified mode', async t => {
   const f = await nativeInstalledFixture(t), request = { schema: 2, mode: 'existing-installations', transfer: 'disabled' }
   assert.deepEqual(validateRuntimeRequest(request, f.config), request)
@@ -369,8 +395,8 @@ test('native direct-CLI driver fixes one explicit directory pair and never falls
   selected.transferConfigDir = f.locations.config; selected.transferStateDir = f.locations.state
   assert.equal(driver.env.HERDR_PLUGIN_CONFIG_DIR, pair.config); assert.equal(driver.env.HERDR_PLUGIN_STATE_DIR, pair.state)
   assert.equal(transferLocations(driver.config).config, pair.config)
-  assert.ok(leaseKeys(driver.config).includes(`transfer:${pair.state}`))
-  assert.equal(leaseKeys(driver.config).includes(`transfer:${f.locations.state}`), false)
+  assert.ok((await leaseKeys(driver.config)).includes(`transfer:${pair.state}`))
+  assert.equal((await leaseKeys(driver.config)).includes(`transfer:${f.locations.state}`), false)
   assert.deepEqual(await Promise.all(oldFiles.map(file => fs.readFile(file))), before)
   assert.equal(f.calls.length, 0, 'no Agent, producer CLI or Herdr plugin was started')
 })
@@ -409,43 +435,21 @@ test('native direct-CLI hook gate accepts disabled old paths while independently
   await fs.writeFile(f.registryFile, raw)
   const checked = await inspectInstalledTransfer(config)
   assert.equal(checked.source, catalog.components.transfer.revision)
-  await checked.assertUnchanged()
   assert.equal(await fs.readFile(f.registryFile, 'utf8'), raw)
   const diagnostic = await installedDoctor(config, null, { run: f.run, observe: async () => ({ state: 'not_running', stopAuthority: false }) })
   assert.ok(diagnostic.checks.some(c => c.check === 'existing_transfer_reference' && c.state === 'passed'))
   assert.ok(diagnostic.checks.some(c => c.code === 'native_file_principal_mapping_unverified' && c.state === 'blocked'))
   await fs.appendFile(path.join(f.locations.root, 'transferqueue.exe'), 'CHANGED')
-  await assert.rejects(checked.assertUnchanged(), { code: 'transfer_payload_changed' })
   await assert.rejects(inspectInstalledTransfer(config), { code: 'transfer_payload_changed' })
 })
 
-test('native direct-CLI hook gate permits absent registration and freezes both registry absence and unrelated original bytes', async t => {
-  for (const registry of [null, [], [{ plugin_id: 'other.fixture', enabled: true }]]) {
-    const f = await installedTransferFixture(t, true)
-    const config = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
-    if (registry === null) await fs.unlink(f.registryFile)
-    else await fs.writeFile(f.registryFile, JSON.stringify(registry))
-    const checked = await inspectInstalledTransfer(config)
-    assert.equal(checked.source, catalog.components.transfer.revision)
-    await checked.assertUnchanged()
-    if (registry === null) {
-      await assert.rejects(fs.lstat(f.registryFile), { code: 'ENOENT' })
-      await fs.writeFile(f.registryFile, '[]')
-    } else await fs.appendFile(f.registryFile, '\n')
-    await assert.rejects(checked.assertUnchanged(), { code: 'runtime_transfer_mapping_changed' })
-  }
-})
-
-test('native direct-CLI hook gate rejects registration removal or re-enabling during a checked run', async t => {
-  for (const change of ['remove', 'enable']) {
-    const f = await installedTransferFixture(t, true)
-    const config = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
-    await fs.writeFile(f.registryFile, JSON.stringify([{ ...f.registry[0], enabled: false }]))
-    const checked = await inspectInstalledTransfer(config)
-    if (change === 'remove') await fs.unlink(f.registryFile)
-    else await fs.writeFile(f.registryFile, JSON.stringify(f.registry))
-    await assert.rejects(checked.assertUnchanged(), { code: 'runtime_transfer_mapping_changed' })
-  }
+test('native direct-CLI accepts absent registration and rejects re-enabled legacy hooks', async t => {
+  const f = await installedTransferFixture(t, true)
+  const config = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
+  await fs.unlink(f.registryFile)
+  assert.equal((await inspectInstalledTransfer(config)).source, catalog.components.transfer.revision)
+  await fs.writeFile(f.registryFile, JSON.stringify(f.registry))
+  await assert.rejects(inspectInstalledTransfer(config), { code: 'runtime_legacy_plugin_must_be_disabled' })
 })
 
 test('default native transfer references require their original enabled matching registration', async t => {
@@ -498,7 +502,7 @@ test('reference mode shares the registered producer paths and lease without anot
   assert.ok(env.PATH.split(path.delimiter).includes(path.dirname(f.p.herdr)))
   assert.equal(JSON.stringify(f.config), original)
   assert.equal(env.HERDR_PLUGIN_CONFIG_DIR, f.locations.config); assert.equal(env.HERDR_PLUGIN_STATE_DIR, f.locations.state)
-  assert.ok(leaseKeys(f.config).includes(`transfer:${f.locations.state}`))
+  assert.ok((await leaseKeys(f.config)).includes(`transfer:${f.locations.state}`))
   const runtime = await createExplicitRuntime({ config: f.config, stateDirectory: path.join(f.base, 'endpoint'), request })
   assert.equal(runtime.transfer.state, 'stopped'); assert.equal(runtime.driver.children.size, 0)
   assert.equal(await fs.readFile(journal, 'utf8'), 'KEEP EXISTING QUEUE EVIDENCE')
@@ -521,24 +525,14 @@ test('missing producer input and changed plugin registration fail before any wor
   await fs.writeFile(credential, 'SYNTHETIC')
   const checked = await inspectInstalledTransfer(f.config)
   await fs.writeFile(f.registryFile, JSON.stringify([{ ...f.registry[0], plugin_root: f.base }]))
-  await assert.rejects(checked.assertUnchanged(), { code: 'runtime_transfer_mapping_changed' })
   await assert.rejects(inspectInstalledTransfer(f.config), { code: 'runtime_transfer_mapping_invalid' })
   assert.equal(f.calls.length, 0)
-})
-test('a running consumer cannot silently accept a replaced package or new self-consistent receipt', async t => {
-  const f = await installedTransferFixture(t), checked = await inspectInstalledTransfer(f.config)
-  const file = path.join(f.locations.root, 'transferqueue.exe')
-  await fs.writeFile(file, 'OTHER INERT BINARY')
-  await assert.rejects(checked.assertUnchanged(), { code: 'transfer_payload_changed' })
-  f.proof.files.find(f => f.name === 'transferqueue.exe').sha256 = await digest(file)
-  await fs.writeFile(f.proofFile, JSON.stringify(f.proof))
-  await assert.rejects(checked.assertUnchanged(), { code: 'transfer_payload_changed' })
 })
 test('external transfer roots preserve data boundaries and existing configuration agreement', async t => {
   const f = await installedTransferFixture(t)
   assert.throws(() => validateConfig({ ...f.config, transfer: { ...f.config.transfer, pluginRoot: f.config.sourceRoot } }), { code: 'data_program_overlap' })
   assert.throws(() => validateConfig({ ...f.config, transfer: { ...f.config.transfer, nasOrigin: 'http://nas.example.test/api/../x' } }), { code: 'api_base_invalid' })
-  for (const nasOrigin of ['http://nas.example.test', 'http://192.168.1.10/api', 'http://nas.example.test:18068/api']) {
+  for (const nasOrigin of ['http://nas.example.test', 'http://192.0.2.10/api', 'http://nas.example.com:18068/api']) {
     const candidate = { ...f.config, transfer: { ...f.config.transfer, nasOrigin } }
     assert.equal(validateConfig(candidate), candidate)
   }

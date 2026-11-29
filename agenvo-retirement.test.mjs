@@ -36,8 +36,6 @@ for (const schema of [1, 2]) test(`schema ${schema} still decodes history refere
   for (const component of ['connector', 'herdr']) await assert.rejects(driver.start(component), rejected)
   await assert.rejects(driver.recoverConnector(), rejected)
   await assert.rejects(driver.validate(), rejected)
-  assert.throws(() => driver.command(process.execPath, ['--version']), rejected)
-  await assert.rejects(driver.observeHostStatus(), rejected)
   assert.equal(driver.children.size, 0)
   assert.equal(driver.recoverConnectorLock, undefined)
   assert.equal(await driver.connectorStatus(), null)

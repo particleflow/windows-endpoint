@@ -7,6 +7,6 @@ process.on('disconnect', () => { clearInterval(timer); process.exit(0) })
 process.on('message', message => {
   if (message.action === 'stop') { clearInterval(timer); process.exit(0) }
   if (message.action === 'crash') process.exit(7)
-  if (message.action === 'auth_failure') process.send({ state: 'needs_attention', lastError: 'handshake_401' })
+  if (message.action === 'auth_failure') process.send({ state: 'needs_attention', lastError: 'handshake_401' }, () => process.exit(7))
 })
 process.send({ state: 'online', lastError: '' })

@@ -11,6 +11,25 @@ import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { programPackage } from './test-support/program-package.mjs'
 import { ForegroundHost } from './host.mjs'
 
+test('scheduled action resolves the selected package and forwards the explicit host root', async () => {
+  const source = await fs.readFile(new URL('./deploy/task/register-task.ps1', import.meta.url), 'utf8')
+  assert.match(source, /\[Parameter\(Mandatory\s*=\s*\$true\)\].*\$HostRoot/)
+  assert.match(source, /Join-Path \$HostRoot 'logs'/)
+  assert.match(source, /ConvertFrom-Json\)\.programs\.node/)
+  assert.match(source, /-Action \{1\} -HostRoot \{2\}/)
+  assert.match(source, /-Verb RunAs -Wait -PassThru/)
+  assert.match(source, /exit \$child\.ExitCode/)
+  assert.match(source, /-EncodedCommand.*EncodeCommand/g)
+  const command = source.match(/\$run = @'([\s\S]+?)'@/)[1]
+  assert.match(command, /deployment\.json.*\.current/)
+  assert.match(command, /deploy run --root \$root/)
+  assert.match(command, /exit \$LASTEXITCODE/)
+  assert.doesNotMatch(source, /Stop-ScheduledTask|[A-Z]:\\/i)
+  assert.match(source, /-AtStartup/)
+  assert.match(source, /-UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest/)
+  assert.match(source, /-MultipleInstances IgnoreNew .* -RestartCount 999/)
+})
+
 async function fixture(t) {
   const f = await nativeInstalledFixture(t), root = path.join(f.base, 'persistent product'), slots = deploymentReferencePaths(root)
   const config = { ...f.config, sourceRoot: slots.sourceRoot, herdrConfigRoot: slots.herdrConfigRoot,
@@ -112,6 +131,6 @@ test('allowing co-location never accepts a component-data junction or relaxes na
   await fs.rename(f.config.piConfigDir, originalPi)
   await fs.symlink(originalPi, f.config.piConfigDir, 'junction')
   await assert.rejects(validateInstalledConfiguration(f.config, { inspectHistoryOnly: true }), error =>
-    ['noncanonical_path', 'reparse_point_rejected'].includes(error.code))
+    error.code === 'reparse_point_rejected')
   assert.equal(await fs.readFile(path.join(originalPi, 'auth.json'), 'utf8'), 'SYNTHETIC UNREAD PI CONFIG')
 })

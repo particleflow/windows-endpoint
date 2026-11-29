@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 // Connect the existing transaction journal to the portable foreground program.
 // Official Agent installations stay external. Producer reference changes use
 // the separate stopped, journaled host/producer transaction below.
@@ -7,13 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import { validateConfig, validateDirectory, isNativeRuntimeConfig, isWindowsUNCWorkspacePath, requireNativeRuntime } from './endpoint.mjs'
 import { DeploymentTransactions, DeploymentError, deploymentLayout, hostReferenceLayout, readDeploymentState } from './deployment.mjs'
-import { acquireLeases } from './lifecycle.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 import { captureSessionContinuation, verifySessionContinuation, sessionCheckpoint } from './session-continuation.mjs'
 import { validateRuntimeRequest } from './runtime.mjs'
 import { verifyCandidate, verifyRecordedCandidate, stageCandidate, programProfileHash } from './candidate.mjs'
 import { producerPendingName, transactProducerUpgrade, verifyProducerTransition } from './producer-upgrade.mjs'
-import { attemptEvidence, nativeRecoveryEvidence, recoveryConfigurationHash } from './host-recovery.mjs'
+import { attemptEvidence, nativeRecoveryEvidence } from './host-recovery.mjs'
 import { inspectInstalled } from './installed.mjs'
 import { nativePiCatalogHostOptions, prepareNativePiCatalogReference } from './pi-native-catalog-profile.mjs'
 import { nativeCatalogPendingName, publishNativeCatalogReference } from './pi-native-catalog-transaction.mjs'
@@ -22,46 +22,42 @@ const demand = (ok, code) => { if (!ok) throw new DeploymentError(code) }
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 const hashValue = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 
-const piCatalogDigest = value => createHash('sha256').update(value).digest('hex')
-
 // Explicit stopped transaction: install only a nonsecret native resource
 // reference in the ALREADY selected profile. Never repair/start/replace a Pi.
 export async function prepareNativePiCatalog({root,requestId,providerId,intervalMs=60000}, {checkpoint=async()=>{},...options}={}) {
   demand(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(requestId||'') &&
-    /^[A-Za-z0-9_.-]{1,100}$/.test(providerId||'') && Number.isSafeInteger(intervalMs) && intervalMs>=1000,'deployment_pi_catalog_arguments_invalid')
+    /^[A-Za-z0-9_.-]{1,100}$/.test(providerId||'') && Number.isSafeInteger(intervalMs) && intervalMs>0 && intervalMs<=2147483647,'deployment_pi_catalog_arguments_invalid')
   const manager=await programDeployment(root,options)
   manager.preparingNativeCatalog=true
   return manager.locked(async()=>{
-    try {
-      await manager.unchanged()
+    await manager.unchanged()
+    demand(!await exists(path.join(manager.lifecycleDirectory,'profile-switch-pending.json')),'deployment_profile_switch_recovery_required')
+    const state=await manager.read()
+    demand(state.pending===null&&state.current!==null,'deployment_recovery_required')
+    const owned=await manager.owned(state,state.current)
+    demand(owned.profile===programProfileHash,'deployment_state_profile_changed')
+    const verified=await manager.verify(path.join(manager.layout.packages,state.current),state.current)
+    const reason=await manager.work(programProfileHash)
+    if(reason)return {state:'deferred',reason,businessReplayed:false}
+    const packageRoot=path.join(manager.layout.packages,state.current)
+    const settingsFile=path.join(manager.config.piConfigDir,'settings.json'),modelsFile=path.join(manager.config.piConfigDir,'models.json')
+    const settingsOriginal=await optional(settingsFile),modelsRaw=await optional(modelsFile)
+    demand(modelsRaw!==null,'catalog_existing_provider_required')
+    const plan=await prepareNativePiCatalogReference({profileDir:manager.config.piConfigDir,packageRoot,manifest:verified.manifest,
+      settingsRaw:settingsOriginal??'{}',modelsRaw,providerId,intervalMs})
+    const selectionRaw=await boundedRead(manager.file,262144),lifecycleRaw=await optional(manager.lifecycleStore.file,262144)
+    const record={requestId,selected:state.current,profileDir:manager.config.piConfigDir,providerId,intervalMs,
+      settingsSha256:settingsOriginal===null?null:sha256(settingsOriginal),modelsSha256:sha256(modelsRaw),
+      configurationSha256:sha256(manager.configRaw),lifecycleSha256:lifecycleRaw===null?null:sha256(lifecycleRaw),selectionSha256:sha256(selectionRaw)}
+    const assertUnchanged=async()=>{
+      await manager.unchanged();await manager.workBaseline?.();await manager.retained?.reobserve()
       demand(!await exists(path.join(manager.lifecycleDirectory,'profile-switch-pending.json')),'deployment_profile_switch_recovery_required')
-      const state=await manager.read()
-      demand(state.pending===null&&state.current!==null,'deployment_recovery_required')
-      const owned=await manager.owned(state,state.current)
-      demand(owned.profile===programProfileHash,'deployment_state_profile_changed')
-      const reason=await manager.work(programProfileHash)
-      if(reason)return {state:'deferred',reason,businessReplayed:false}
-      const packageRoot=path.join(manager.layout.packages,state.current)
-      const verified=await manager.verify(packageRoot,state.current)
-      const settingsFile=path.join(manager.config.piConfigDir,'settings.json'),modelsFile=path.join(manager.config.piConfigDir,'models.json')
-      const settingsOriginal=await optional(settingsFile,262144),modelsRaw=await optional(modelsFile,1048576)
-      demand(modelsRaw!==null,'catalog_existing_provider_required')
-      const plan=await prepareNativePiCatalogReference({profileDir:manager.config.piConfigDir,packageRoot,manifest:verified.manifest,
-        settingsRaw:settingsOriginal??'{}',modelsRaw,providerId,intervalMs})
-      const selectionRaw=await boundedRead(manager.file,262144),lifecycleRaw=await optional(manager.lifecycleStore.file,262144)
-      const record={requestId,selected:state.current,profileDir:manager.config.piConfigDir,providerId,intervalMs,
-        settingsSha256:settingsOriginal===null?null:piCatalogDigest(settingsOriginal),modelsSha256:piCatalogDigest(modelsRaw),
-        configurationSha256:piCatalogDigest(manager.configRaw),lifecycleSha256:lifecycleRaw===null?null:piCatalogDigest(lifecycleRaw),selectionSha256:piCatalogDigest(selectionRaw)}
-      const assertUnchanged=async()=>{
-        await manager.unchanged();await manager.workBaseline?.();await manager.retained?.reobserve()
-        demand(!await exists(path.join(manager.lifecycleDirectory,'profile-switch-pending.json')),'deployment_profile_switch_recovery_required')
-        demand(await boundedRead(manager.file,262144)===selectionRaw&&await optional(manager.lifecycleStore.file,262144)===lifecycleRaw&&
-          await optional(settingsFile,262144)===settingsOriginal&&await boundedRead(modelsFile,1048576)===modelsRaw,'catalog_native_preparation_changed')
-        await manager.verify(packageRoot,state.current)
-      }
-      const result=await publishNativeCatalogReference({lifecycleDirectory:manager.lifecycleDirectory,plan,record,assertUnchanged,checkpoint})
-      return {state:result,providerId,profile:manager.config.piConfigDir,activation:'future_pi_invocations_only',processStarted:false,businessReplayed:false}
-    }catch(error){if(/^catalog_[a-z_]+$/.test(error.code??error.message))throw new DeploymentError(error.code??error.message);throw error}
+      demand(await boundedRead(manager.file,262144)===selectionRaw&&await optional(manager.lifecycleStore.file,262144)===lifecycleRaw&&
+        await optional(settingsFile)===settingsOriginal&&await boundedRead(modelsFile)===modelsRaw,'catalog_native_preparation_changed')
+      await manager.verify(packageRoot,state.current)
+    }
+    const result=await publishNativeCatalogReference({lifecycleDirectory:manager.lifecycleDirectory,plan,record,assertUnchanged,checkpoint})
+    return {state:result,providerId,profile:manager.config.piConfigDir,activation:'future_pi_invocations_only',processStarted:false,businessReplayed:false}
   })
 }
 
@@ -89,11 +85,11 @@ export async function prepareProfileSwitch({ root, requestId, profile, configura
     }
     const stateRaw = await boundedRead(manager.lifecycleStore.file, 262144)
     const state = await manager.lifecycleStore.load()
-    demand(!state.handoff && state.sessionContinuation, 'deployment_profile_switch_checkpoint_required')
-    await verifySessionContinuation(manager.config, state.sessionContinuation)
+    demand(!state.handoff, 'deployment_profile_switch_checkpoint_required')
+    const continuation = await sessionCheckpoint(manager.config, state)
     const attempts = await attemptEvidence(manager.config)
     demand(sha256(manager.configRaw) === configurationSha256 && sha256(stateRaw) === lifecycleSha256 &&
-      sha256(JSON.stringify(state.sessionContinuation)) === continuationSha256 && attempts === attemptsSha256, 'deployment_profile_switch_evidence_changed')
+      sha256(JSON.stringify(continuation)) === continuationSha256 && attempts === attemptsSha256, 'deployment_profile_switch_evidence_changed')
     const record = { schema: 1, state: 'prepared', requestId, configurationSha256, lifecycleSha256, continuationSha256, attemptsSha256, profile,
       authority: 'preparation_only', started: false, businessReplayed: false }
     const file = path.join(manager.lifecycleDirectory, 'profile-switch-pending.json')
@@ -124,7 +120,7 @@ export async function archiveProfileSwitch({ root, requestId }, { checkpoint = a
   return manager.locked(async () => {
     await manager.unchanged()
     const markerFile = path.join(manager.lifecycleDirectory, 'profile-switch-pending.json')
-    const markerRaw = await boundedRead(markerFile, 16384)
+    const markerRaw = await boundedRead(markerFile)
     let marker
     try { marker = JSON.parse(markerRaw) } catch { throw new DeploymentError('deployment_profile_switch_journal_invalid') }
     const fields = ['schema','state','requestId','configurationSha256','lifecycleSha256','continuationSha256','attemptsSha256','profile','authority','started','businessReplayed']
@@ -132,16 +128,16 @@ export async function archiveProfileSwitch({ root, requestId }, { checkpoint = a
       marker.requestId === requestId && marker.authority === 'preparation_only' && marker.started === false && marker.businessReplayed === false &&
       [marker.configurationSha256,marker.lifecycleSha256,marker.continuationSha256,marker.attemptsSha256].every(hashValue), 'deployment_profile_switch_journal_invalid')
     const stateRaw = await boundedRead(manager.lifecycleStore.file, 262144), state = await manager.lifecycleStore.load()
-    demand(!state.handoff && state.sessionContinuation, 'deployment_profile_switch_checkpoint_required')
-    await verifySessionContinuation(manager.config, state.sessionContinuation)
+    demand(!state.handoff, 'deployment_profile_switch_checkpoint_required')
+    const continuation = await sessionCheckpoint(manager.config, state)
     demand(sha256(manager.configRaw) === marker.configurationSha256 && sha256(stateRaw) === marker.lifecycleSha256 &&
-      sha256(JSON.stringify(state.sessionContinuation)) === marker.continuationSha256 &&
+      sha256(JSON.stringify(continuation)) === marker.continuationSha256 &&
       await attemptEvidence(manager.config) === marker.attemptsSha256, 'deployment_profile_switch_evidence_changed')
     const archive = path.join(manager.lifecycleDirectory, 'profile-switch-history')
     await directory(archive)
     const check = async () => {
       await manager.unchanged()
-      demand(await boundedRead(markerFile, 16384) === markerRaw && await boundedRead(manager.lifecycleStore.file, 262144) === stateRaw &&
+      demand(await boundedRead(markerFile) === markerRaw && await boundedRead(manager.lifecycleStore.file, 262144) === stateRaw &&
         await attemptEvidence(manager.config) === marker.attemptsSha256, 'deployment_profile_switch_evidence_changed')
     }
     for (const [name, bytes] of [['configuration', manager.configRaw], ['lifecycle', stateRaw]]) {
@@ -193,7 +189,7 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
   demand(isNativeRuntimeConfig(manager.config), 'deployment_profile_switch_native_required')
   return manager.locked(async () => {
     const markerFile = path.join(manager.lifecycleDirectory, 'profile-switch-pending.json')
-    const markerRaw = await boundedRead(markerFile, 16384)
+    const markerRaw = await boundedRead(markerFile)
     let marker
     try { marker = JSON.parse(markerRaw) } catch { throw new DeploymentError('deployment_profile_switch_journal_invalid') }
     const fields = ['schema','state','requestId','configurationSha256','lifecycleSha256','continuationSha256','attemptsSha256','profile','authority','started','businessReplayed']
@@ -205,14 +201,14 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
     const oldStateRaw = await boundedRead(path.join(history, `${requestId}.lifecycle.json`), 262144)
     demand(sha256(oldConfigRaw) === marker.configurationSha256 && sha256(oldStateRaw) === marker.lifecycleSha256, 'deployment_profile_switch_archive_conflict')
     const oldConfig = validateConfig(JSON.parse(oldConfigRaw)), oldState = JSON.parse(oldStateRaw)
-    demand(isNativeRuntimeConfig(oldConfig) && oldState.identity === oldConfig.deviceId && oldState.phase === 'stopped' && oldState.attention === null && !oldState.handoff && oldState.sessionContinuation &&
-      sha256(JSON.stringify(oldState.sessionContinuation)) === marker.continuationSha256, 'deployment_profile_switch_checkpoint_required')
-    await verifySessionContinuation(oldConfig, oldState.sessionContinuation)
+    demand(isNativeRuntimeConfig(oldConfig) && oldState.identity === oldConfig.deviceId && oldState.phase === 'stopped' && oldState.attention === null && !oldState.handoff, 'deployment_profile_switch_checkpoint_required')
+    const oldCheckpoint = await sessionCheckpoint(oldConfig, oldState)
+    demand(sha256(JSON.stringify(oldCheckpoint)) === marker.continuationSha256, 'deployment_profile_switch_checkpoint_required')
     const newConfig = validateConfig({ ...oldConfig, piConfigDir: marker.profile })
     demand(hostReferenceLayout(root, newConfig).compatible && newConfig.piConfigDir !== oldConfig.piConfigDir, 'deployment_profile_switch_target_invalid')
     await validateDirectory(newConfig.piConfigDir)
     const newContinuation = await captureSessionContinuation(newConfig)
-    demand(newContinuation.ordinary && newContinuation.configuration === oldState.sessionContinuation.configuration && newContinuation.snapshot === oldState.sessionContinuation.snapshot, 'deployment_profile_switch_evidence_changed')
+    demand(newContinuation.ordinary && newContinuation.configuration === oldCheckpoint.configuration && newContinuation.snapshot === oldCheckpoint.snapshot, 'deployment_profile_switch_evidence_changed')
     const newState = { ...oldState, sessionContinuation: newContinuation }
     // Previous infrastructure proof belongs to the old config. Its exact bytes
     // remain in the immutable archive; it cannot authorize the new generation.
@@ -225,14 +221,13 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
     if (observe === nativeRecoveryEvidence) demand(path.resolve(process.execPath).toLowerCase() === path.resolve(inspected.config.programs.node).toLowerCase(), 'deployment_profile_switch_host_unverified')
     const files = { root, config: manager.configFile, runtime: manager.runtimeFile, state: manager.lifecycleStore.file, status: statusFile }
     const check = async () => {
-      demand(await boundedRead(markerFile, 16384) === markerRaw && await boundedRead(statusFile, 32768) === statusRaw &&
+      demand(await boundedRead(markerFile) === markerRaw && await boundedRead(statusFile, 32768) === statusRaw &&
         await boundedRead(manager.runtimeFile, 65536) === manager.runtimeRaw && await attemptEvidence(oldConfig) === marker.attemptsSha256 &&
         await boundedRead(path.join(history, `${requestId}.configuration.json`), 262144) === oldConfigRaw &&
         await boundedRead(path.join(history, `${requestId}.lifecycle.json`), 262144) === oldStateRaw, 'deployment_profile_switch_evidence_changed')
       await verifySessionContinuation(oldConfig, oldState.sessionContinuation)
       const c = await boundedRead(manager.configFile, 65536), s = await boundedRead(manager.lifecycleStore.file, 262144)
       demand([oldConfigRaw, newConfigRaw].includes(c) && [oldStateRaw, newStateRaw].includes(s), 'deployment_profile_switch_evidence_changed')
-      inspected.assertUnchanged()
       const evidence = await observe({ config: inspected.config, status, files })
       demand(evidence?.ownerVerified === true && evidence.oldHostAbsent === true && evidence.referencedProcessesAbsent === true && evidence.herdrAbsent === true, 'deployment_profile_switch_host_unverified')
       return { c, s }
@@ -265,7 +260,7 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
     return { state: rollback ? 'local_profile_rolled_back' : 'local_profile_prepared', requestId, nasEvidence: 'not_checked', businessReplayed: false, configurationSha256: sha256(expectedConfig), lifecycleSha256: sha256(expectedState) }
   })
 }
-async function optional(file, limit = 65536) {
+async function optional(file, limit) {
   try { return await boundedRead(file, limit) } catch (error) { if (error.code === 'ENOENT') return null; throw error }
 }
 
@@ -322,7 +317,7 @@ export async function reconcileProfileSwitch({ root, requestId, direction, owner
     const pending = path.join(manager.lifecycleDirectory, 'profile-switch-pending.json')
     const history = path.join(manager.lifecycleDirectory, 'profile-switch-history')
     const completed = path.join(history, `${requestId}.completed-pending.json`)
-    const pendingRaw = await optional(pending, 16384), completedRaw = await optional(completed, 16384)
+    const pendingRaw = await optional(pending), completedRaw = await optional(completed)
     demand(pendingRaw !== null || completedRaw !== null, 'deployment_profile_switch_checkpoint_required')
     demand(completedRaw === null || pendingRaw === null, 'deployment_profile_switch_pending_conflict')
     const markerRaw = pendingRaw ?? completedRaw, marker = JSON.parse(markerRaw)
@@ -338,7 +333,7 @@ export async function reconcileProfileSwitch({ root, requestId, direction, owner
     const receipt = { schema: 1, requestId, direction, ownerId, targetId, runtimeId, instanceId, pauseRequestId, previousRevision, revision,
       configSha256, targetFingerprint, localConfigSha256, localLifecycleSha256, pendingSha256: sha256(markerRaw), businessReplayed: false }
     const receiptFile = path.join(history, `${requestId}.owner-reconciliation.json`), desired = JSON.stringify(receipt) + '\n'
-    const receiptRaw = await optional(receiptFile, 16384)
+    const receiptRaw = await optional(receiptFile)
     demand(receiptRaw === null || receiptRaw === desired, 'deployment_profile_switch_pending_conflict')
     const checkLocal = async () => {
       await manager.unchanged()
@@ -369,14 +364,14 @@ export async function reconcileProfileSwitch({ root, requestId, direction, owner
       try { await handle.writeFile(desired); await handle.sync() } finally { await handle.close() }
       await checkpoint('owner_receipt_synced')
       await checkLocal(); await checkRemote()
-      demand(await optional(receiptFile, 16384) === null, 'deployment_profile_switch_pending_conflict')
+      demand(await optional(receiptFile) === null, 'deployment_profile_switch_pending_conflict')
       await fs.rename(temporary, receiptFile)
     }
     await checkpoint('owner_receipt_published')
     await checkLocal(); await checkRemote(); await checkLocal()
-    demand(await boundedRead(receiptFile, 16384) === desired, 'deployment_profile_switch_pending_conflict')
+    demand(await boundedRead(receiptFile) === desired, 'deployment_profile_switch_pending_conflict')
     if (pendingRaw !== null) {
-      demand(await optional(completed, 16384) === null, 'deployment_profile_switch_pending_conflict')
+      demand(await optional(completed) === null, 'deployment_profile_switch_pending_conflict')
       await fs.rename(pending, completed)
     }
     await checkpoint('profile_reconciled')
@@ -430,54 +425,30 @@ export class ProgramDeployment extends DeploymentTransactions {
     await this.workBaseline()
   }
   async retainedHistory(state, requireHerdrAbsent = false) {
-    // A stopped, compatible PROGRAM switch need not delete or complete old
-    // tasks. Consume only the original durable infrastructure-recovery digest,
-    // never a caller-supplied owner/idle declaration or an unverified handoff.
-    const recovery = state.infrastructureRecovery
-    if (!isNativeRuntimeConfig(this.config) || !recovery) return 'task_handoff_unverified'
-    // A journal carrying a completed producer transaction is judged by that
-    // transaction's own archive: the checkpoint it recorded named the session as
-    // it stood then, and every later host start/stop legitimately rewrote it.
-    // Without such a transaction the recorded checkpoint must still match the
-    // live files byte for byte, and a recovery baseline that no longer describes
-    // this configuration refuses outright.
-    let continuation = null
-    if (state.producerUpgrade !== undefined) {
-      if (!await verifyProducerTransition(this, state)) return 'task_handoff_unverified'
-    } else if (recovery.configuration !== recoveryConfigurationHash(this.configRaw, this.runtimeRaw)) return 'task_handoff_unverified'
-    else {
-      try { continuation = await sessionCheckpoint(this.config, state) }
-      catch (error) { return error.code || 'session_continuation_unavailable' }
-    }
-    if (await attemptEvidence(this.config) !== recovery.attempts) return 'task_handoff_unverified'
+    if (!isNativeRuntimeConfig(this.config)) return 'task_handoff_unverified'
+    if (state.producerUpgrade !== undefined && !await verifyProducerTransition(this, state, { independentRecovery: true }))
+      return 'task_handoff_unverified'
+    let continuation
+    try { continuation = await sessionCheckpoint(this.config, state.producerUpgrade ? null : state) }
+    catch (error) { return error.code || 'session_continuation_unavailable' }
+    const attempts = await attemptEvidence(this.config)
     const files = { root: this.root, config: this.configFile, runtime: this.runtimeFile,
       state: this.lifecycleStore.file, status: path.join(this.lifecycleDirectory, 'host-status.json') }
-    const stateRaw = await boundedRead(files.state, 262144), statusRaw = await boundedRead(files.status, 32768)
+    const stateRaw = await optional(files.state, 262144), statusRaw = await optional(files.status, 32768)
+    if (stateRaw === null || statusRaw === null) return 'task_handoff_unverified'
     demand(JSON.stringify(JSON.parse(stateRaw)) === JSON.stringify(state), 'deployment_retained_work_changed')
     const status = JSON.parse(statusRaw)
-    const recheckedRunning = recovery.previousPhase === 'running' && recovery.previousAttention === null && status.phase === 'running' && status.runId === recovery.run
-    const recheckedStoppedObservation = recovery.previousPhase === 'stopped' && recovery.previousAttention === 'herdr_observation_unknown' &&
-      status.phase === 'stopped' && status.attention === recovery.previousAttention && status.runId === recovery.run
-    if (status.schema !== 1 || status.owner !== 'windows-endpoint-host' || (status.phase !== 'stopped' && !recheckedRunning) || status.attention !== null && !recheckedStoppedObservation ||
+    if (status.schema !== 1 || status.owner !== 'windows-endpoint-host' || 
         !/^[a-f0-9-]{36}$/.test(status.runId) || !Number.isSafeInteger(status.pid) || status.pid < 1 || !Number.isSafeInteger(status.updatedAt)) return 'task_handoff_unverified'
-    let backupFile, backupRaw
-    if (recheckedRunning || recheckedStoppedObservation) {
-      backupFile = path.join(this.lifecycleDirectory, `lifecycle-before-recheck-${recovery.fromState}.json`)
-      backupRaw = await boundedRead(backupFile, 262144)
-      const original = JSON.parse(backupRaw)
-      demand(createHash('sha256').update(backupRaw).digest('hex') === recovery.fromState && original.identity === this.config.deviceId &&
-        original.phase === recovery.previousPhase && original.attention === recovery.previousAttention && !original.handoff, 'deployment_retained_recovery_mismatch')
-    }
     const inspected = await this.inspect(this.config, undefined, { inspectHistoryOnly: true })
     if (this.observe === nativeRecoveryEvidence && path.resolve(process.execPath).toLowerCase() !== path.resolve(inspected.config.programs.node).toLowerCase()) return 'task_handoff_unverified'
-    const logFile = path.join(this.root, 'logs/endpoint-host', `${status.runId}.jsonl`)
-    const logRaw = await boundedRead(logFile, 65536)
     const unchanged = async () => {
-      await this.unchanged(); inspected.assertUnchanged()
+      await this.unchanged()
       demand(await boundedRead(files.state, 262144) === stateRaw && await boundedRead(files.status, 32768) === statusRaw &&
-        await boundedRead(logFile, 65536) === logRaw && await attemptEvidence(this.config) === recovery.attempts, 'deployment_retained_work_changed')
-      if (backupFile) demand(await boundedRead(backupFile, 262144) === backupRaw, 'deployment_retained_work_changed')
-      if (continuation) await verifySessionContinuation(this.config, continuation)
+        await attemptEvidence(this.config) === attempts, 'deployment_retained_work_changed')
+      await verifySessionContinuation(this.config, continuation)
+      if (state.producerUpgrade !== undefined)
+        demand(await verifyProducerTransition(this, state, { independentRecovery: true }), 'deployment_retained_work_changed')
     }
     // Preserve the FIRST comparison through both work checks and every atomic
     // selector publication. A later observation cannot silently adopt a change.
@@ -494,15 +465,14 @@ export class ProgramDeployment extends DeploymentTransactions {
       demand(absent(current), 'deployment_retained_processes_unknown')
       await unchanged()
     }
-    this.retained ||= { attempts: recovery.attempts, unchanged, reobserve }
+    this.retained ||= { attempts, unchanged, reobserve }
     return null
   }
-  async projectRoot(target) {
+  async projectRoot(target, verified) {
     const unc = isWindowsUNCWorkspacePath(this.config.sourceRoot)
-    let verified
     // Check reader capability before attempting platform-specific path checks.
     if (unc) {
-      verified = await this.verify(path.join(this.layout.packages, target), target)
+      verified ||= await this.verify(path.join(this.layout.packages, target), target)
       demand(verified.manifest.workspace_unc_source_root === true, 'deployment_unc_workspace_unsupported')
     }
     const central = hostReferenceLayout(this.root, this.config).references.some(entry => entry.centralized)
@@ -516,9 +486,6 @@ export class ProgramDeployment extends DeploymentTransactions {
     if (!isNativeRuntimeConfig(this.config)) return
     demand(verified.manifest.native_runtime, 'deployment_native_connector_missing')
     demand(verified.manifest.native_runtime_project_root, 'deployment_native_project_root_unsupported')
-    const lifecycle = await this.lifecycleStore.load()
-    if (lifecycle.infrastructureRecovery?.previousPhase === 'running') demand(verified.manifest.native_running_recovery === true, 'deployment_running_recovery_unsupported')
-    if (lifecycle.infrastructureRecovery?.previousPhase === 'stopped') demand(verified.manifest.native_stopped_observation_recovery === true, 'deployment_stopped_recovery_unsupported')
   }
   async selectionCheck(state, target, mode) {
     // Check the version to be selected, not the preserved previous inventory.
@@ -539,7 +506,6 @@ export class ProgramDeployment extends DeploymentTransactions {
     if (profile !== programProfileHash) return 'state_profile_incompatible'
     const state = await this.lifecycleStore.load()
     if (state.handoff) return 'host_handoff_unverified'
-    if (state.phase !== 'stopped') return 'endpoint_stop_unverified'
     // This is a stopped-program switch, not a claim of global business idle or
     // an admission barrier for an external producer. No component/queue writer
     // is upgraded here; its original path and exact producer revision remain.
@@ -622,37 +588,69 @@ export async function programDeployment(root, { prepare = false, io = fs, checkp
   return manager
 }
 
+async function recoverOrRollback(marker, recover, rollback) {
+  let result, failure
+  try { result = await recover() }
+  catch (error) { failure = error }
+  if (await exists(marker)) return rollback()
+  if (failure) throw failure
+  return result
+}
+
+export function recoverPendingProfile({ root, requestId }, hooks) {
+  const marker = path.join(deploymentLayout(root).data, 'endpoint', 'profile-switch-pending.json')
+  const run = rollback => commitProfileSwitch({ root, requestId, rollback }, hooks)
+  return recoverOrRollback(marker, () => run(false), () => run(true))
+}
+
+export function recoverPendingProducer(manager, requestId, hooks) {
+  const marker = path.join(manager.lifecycleDirectory, producerPendingName)
+  const run = action => transactProducerUpgrade(manager, { action, requestId }, hooks)
+  return recoverOrRollback(marker, () => run('recover-producer'), () => run('rollback-producer'))
+}
+
+export async function recoverHostTransactions(manager) {
+  let failure
+  for (const [name, recover] of [
+    ['profile-switch-pending.json', ({ requestId }) => recoverPendingProfile({ root: manager.root, requestId })],
+    [nativeCatalogPendingName, ({ record }) => prepareNativePiCatalog({ root: manager.root, ...record })],
+    [producerPendingName, ({ requestId }) => recoverPendingProducer(manager, requestId)],
+  ]) {
+    try {
+      const marker = JSON.parse(await optional(path.join(manager.lifecycleDirectory, name)))
+      if (marker !== null) await recover(marker)
+    } catch (error) { failure ||= error }
+  }
+  return failure
+}
+
 export async function runSelectedProgram(root, { input = process.stdin, output = process.stdout, requestedPiCatalogProvider=null, piCatalogBinding=null } = {}) {
   demand(piCatalogBinding===null,'deployment_pi_catalog_file_sync_retired')
-  const manager = await programDeployment(root)
-  // Carry one host lease through verification, import and the existing host's
-  // full lifetime. Never leave a selection/start race or launch a second daemon.
-  const acquired = await acquireLeases([`host:${root}`], manager.lifecycleDirectory)
-  let released = false
-  const release = async () => { if (!released) { await acquired(); released = true } }
-  try {
-    await manager.unchanged()
-    demand(!await exists(path.join(manager.lifecycleDirectory,'profile-switch-pending.json')),'deployment_profile_switch_recovery_required')
-    demand(!await exists(path.join(manager.lifecycleDirectory,nativeCatalogPendingName)),'deployment_pi_catalog_recovery_required')
-    demand(!await exists(path.join(manager.lifecycleDirectory,producerPendingName)),'deployment_producer_recovery_required')
-    const state = await manager.read()
-    demand(state.pending === null, 'deployment_recovery_required')
-    demand(state.current !== null, 'deployment_not_installed')
-    const owned = await manager.owned(state, state.current)
-    await manager.projectRoot(state.current)
-    demand(owned.profile === programProfileHash, 'deployment_state_profile_changed')
-    await manager.unchanged()
-    const packageRoot=path.join(manager.layout.packages,state.current)
-    const verified=await manager.verify(packageRoot,state.current)
-    let catalogOptions
-    try { catalogOptions=await nativePiCatalogHostOptions({config:manager.config,packageRoot,manifest:verified.manifest,requestedProviderId:requestedPiCatalogProvider}) }
-    catch(error){throw new DeploymentError(/^catalog_[a-z_]+$/.test(error.message)?error.message:'deployment_pi_catalog_invalid')}
-    const { runForeground, piNativeCatalogBindingVersion } = await import(pathToFileURL(path.join(packageRoot,'host.mjs')))
-    if(catalogOptions.piNativeCatalog)demand(piNativeCatalogBindingVersion===1,'deployment_pi_native_catalog_unsupported')
-    await manager.unchanged()
-    return await runForeground({ root, input, output, inheritedHostLease: release,
-      piNativeCatalog:catalogOptions.piNativeCatalog,requestedPiCatalogProvider })
-  } finally { await release() }
+  let manager, recoveryError
+  try { manager = await programDeployment(root) }
+  catch (error) { recoveryError = error }
+  const layout = deploymentLayout(root)
+  const read = async () => manager ? manager.read() : readDeploymentState(layout, JSON.parse(await optional(path.join(layout.control,'deployment.json'))).owner)
+  let state = await read().catch(error => { throw recoveryError || error })
+  if (manager) {
+    try { if (state.pending) await manager.recover() }
+    catch (error) { recoveryError = error }
+    const transactionError = await recoverHostTransactions(manager)
+    recoveryError ||= transactionError
+    state = await read()
+  }
+  const current = state.current
+  demand(current !== null, 'deployment_not_installed')
+  const owned = state.packages.find(item => item.hash === current)
+  demand(owned, 'deployment_package_not_owned')
+  const packageRoot = path.join(layout.packages,current)
+  const verified = await verifyCandidate(packageRoot,current)
+  if (owned.profile !== programProfileHash) recoveryError ||= new DeploymentError('deployment_state_profile_changed')
+  try { await manager?.projectRoot(current, verified) }
+  catch (error) { recoveryError ||= error }
+  const { runForeground, piNativeCatalogBindingVersion } = await import(pathToFileURL(path.join(packageRoot,'host.mjs')))
+  if (requestedPiCatalogProvider && piNativeCatalogBindingVersion !== 1) recoveryError ||= new DeploymentError('deployment_pi_native_catalog_unsupported')
+  return runForeground({ root, input, output, requestedPiCatalogProvider, recoveryError })
 }
 
 export async function programDeploymentMain(args) {
@@ -668,8 +666,28 @@ export async function programDeploymentMain(args) {
   }
   if(action==='prepare-pi-catalog'&&Object.hasOwn(options,'--interval-ms'))fields.push('--interval-ms')
   if(action==='upgrade-producer'&&Object.hasOwn(options,'--reference-sha256'))fields.push('--reference-sha256')
-  demand(['install', 'update', 'rollback', 'recover', 'status', 'run', 'plan-producer','upgrade-producer','recover-producer','rollback-producer', 'prepare-pi-catalog', 'prepare-profile', 'archive-profile', 'commit-profile', 'rollback-profile'].includes(action) && Object.keys(options).sort().join(',') === fields.sort().join(','), 'deployment_arguments_invalid')
+  demand(['install', 'update', 'rollback', 'recover', 'status', 'stop', 'run', 'plan-producer','upgrade-producer','recover-producer','rollback-producer', 'prepare-pi-catalog', 'prepare-profile', 'archive-profile', 'commit-profile', 'rollback-profile'].includes(action) && Object.keys(options).sort().join(',') === fields.sort().join(','), 'deployment_arguments_invalid')
   const root = options['--root'], target = options['--manifest-sha256']
+  if (action === 'stop') {
+    const { ForegroundHost } = await import('./host.mjs')
+    const host = new ForegroundHost({root})
+    const issuedAt = host.runStart
+    const acquire = () => host.acquireHost().catch(error => { if (error.code !== 'endpoint_already_owned') throw error })
+    await acquire()
+    if (!host.release) {
+      const temporary = path.join(host.stateDirectory, `.stop-request-${host.runId}.tmp`)
+      try {
+        await fs.writeFile(temporary, JSON.stringify({issuedAt}), {flag:'wx'})
+        await fs.rename(temporary, host.stopFile)
+      } finally { await fs.rm(temporary,{force:true}) }
+      while (!host.release) { await sleep(100); await acquire() }
+    }
+    try {
+      await fs.rm(host.stopFile,{force:true})
+      const {phase,attention} = JSON.parse(await optional(path.join(host.stateDirectory,'lifecycle.json'),262144)) ?? {phase:'stopped',attention:null}
+      return {phase,attention}
+    } finally { await host.release() }
+  }
   if (['plan-producer','upgrade-producer','recover-producer','rollback-producer'].includes(action)) return transactProducerUpgrade(await programDeployment(root), {
     action, requestId: options['--request-id'], target, configurationSha256: options['--configuration-sha256'], lifecycleSha256: options['--lifecycle-sha256'], selectionSha256: options['--selection-sha256'],referenceSha256:options['--reference-sha256'] })
   if (action === 'prepare-profile') return prepareProfileSwitch({ root, requestId: options['--request-id'], profile: options['--profile'], configurationSha256: options['--configuration-sha256'], lifecycleSha256: options['--lifecycle-sha256'], continuationSha256: options['--continuation-sha256'], attemptsSha256: options['--attempts-sha256'] })

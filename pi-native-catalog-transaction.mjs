@@ -12,7 +12,7 @@ const identity=st=>`${st.dev}:${st.ino}`
 async function snapshot(file,{links=1}={}) {
   let st
   try{st=await fs.lstat(file,{bigint:true})}catch(error){if(error.code==='ENOENT')return null;throw error}
-  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==BigInt(links)||st.ino===0n||st.size>16384n)fail('catalog_native_reference_unsafe')
+  if(!st.isFile()||st.isSymbolicLink()||st.nlink!==BigInt(links)||st.ino===0n)fail('catalog_native_reference_unsafe')
   const bytes=await fs.readFile(file,'utf8'),after=await fs.lstat(file,{bigint:true})
   if(identity(st)!==identity(after)||st.size!==after.size||st.mtimeNs!==after.mtimeNs||st.ctimeNs!==after.ctimeNs)fail('catalog_native_reference_changed')
   return {bytes,identity:identity(st)}

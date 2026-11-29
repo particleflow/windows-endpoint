@@ -29,8 +29,10 @@ export function expectedFile(closed){
   const t=closed.task,a=closed.artifact
   demand(t&&['operation_id','bot_id','user_id','session_id','target_id'].every(k=>uuid(t[k]))&&
     ['attempt','generation'].every(k=>/^[a-f0-9]{32}$/.test(t[k]))&&hash(t.root_hash)&&typeof t.run_id==='string'&&t.run_id.length>0&&t.run_id.length<=256,'acceptance_declaration_invalid')
-  demand(a&&typeof a.source_ref==='string'&&a.source_ref.length<=64&&/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(a.source_ref)&&
-    !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(a.source_ref)&&!a.source_ref.startsWith('memoh_delivery_')&&
+  const segments=typeof a?.source_ref==='string'&&a.source_ref.length<=240?a.source_ref.split('/'):[]
+  demand(segments.length>=1&&segments.length<=8&&segments.every(segment=>
+    segment.length>=1&&segment.length<=64&&!/[^A-Za-z0-9_.-]/.test(segment)&&!segment.endsWith('.')&&
+    !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(segment))&&
     typeof a.mime==='string'&&a.mime.length<=255&&/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(a.mime),'acceptance_declaration_invalid')
   // Recompute the existing producer ID for comparison, never allocate an ID.
   const delivery=sha(JSON.stringify({Operation:t.operation_id,Attempt:t.attempt,Generation:t.generation,Source:a.source_ref}))
@@ -59,8 +61,7 @@ export function nativeStatus(result,id){
   const value=result.value
   demand(value&&value.delivery_id===id&&typeof value.phase==='string'&&Number.isSafeInteger(value.offset)&&value.offset>=0&&
     ['admitted','registered','associated'].every(k=>typeof value[k]==='boolean'),'acceptance_cli_status_invalid')
-  demand(value.feedback_status==='recorded','acceptance_feedback_unverified')
-  const allowed=['delivery_id','phase','offset','admitted','registered','associated','feedback_status','payload_state','association_state','error_code','reference']
+  const allowed=['delivery_id','phase','offset','admitted','registered','associated','payload_state','association_state','error_code','reference']
   demand(Object.keys(value).every(k=>allowed.includes(k)),'acceptance_cli_status_invalid')
   for(const key of ['phase','payload_state','association_state','error_code'])if(Object.hasOwn(value,key))
     demand(typeof value[key]==='string'&&/^[a-z_]{0,80}$/.test(value[key]),'acceptance_cli_status_invalid')

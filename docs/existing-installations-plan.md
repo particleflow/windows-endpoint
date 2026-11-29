@@ -14,7 +14,7 @@ explicit official Herdr installation, reads the saved session projection and
 requires a valid ordinary-session continuation checkpoint before restoring a
 nonempty layout. Unknown Agent/task state remains a handoff boundary.
 
-`inspectPrograms` verifies the selected program bytes, package identity, version
+`inspectPrograms` checks the selected entry paths, package identity, version
 and required CLI flags. It requires `@memohai/runtime` and its fixed-source
 endpoint session-factory entry; no old connector `--version` or instance mapping
 is used. Pi launcher resolution is checked inside the controlled Git Bash
@@ -23,10 +23,7 @@ Runtime enrollment is loaded only by the official Runtime when it runs.
 
 For the recognized official Herdr `packages/standalone/releases` layout, a fresh
 check resolves `current` to the selected canonical release inside `releases`.
-The running owner retains the link and program fingerprints; a selection or
-same-path payload change suspends it. A clean fresh check may follow an official
-update. No endpoint update, diagnostic or old configuration edit changes the
-official selection or adopts an external process.
+A running host keeps its current references. A later component start checks the required paths, versions and protocols.
 
 The native `doctor` reports local program/protocol checks separately from saved
 history, unowned live session observation, native identity and file-principal
@@ -55,8 +52,7 @@ does not read a credential to report presence.
 Do not change a saved schema number or copy an old device ID into native
 configuration. Existing unknown operations and raw HostBinding/RootHash values
 remain under their original identities. [Read-only handoff status](host-handoff-journal.md)
-and saved session readers remain available without starting a component. The
-[retirement handoff](agenvo-retirement-followup.md) records their exact purpose.
+and saved session readers remain available without starting a component.
 
 ## Producer and update boundaries
 
@@ -68,9 +64,7 @@ setting. Native references without the explicit pair keep the original matching
 plugin-registration checks. Neither mode edits registration, queues or credentials.
 
 The finite producer still owns its bytes, provenance receipt, source/API binding,
-private credential and journals. Qualified references are fingerprinted before
-finite calls; a replacement package or self-consistent new receipt cannot be
-accepted silently by a running consumer. The endpoint supplies no new file
+private credential and journals. Each finite call checks the current producer registration and required paths. Deployment and diagnostics check package provenance. The endpoint supplies no new file
 principal, TLS route, queue identity or delivery attempt. Control authentication
 and file authentication remain separate, and their unverified mapping is visible.
 

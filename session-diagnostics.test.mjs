@@ -46,8 +46,7 @@ test('diagnostic preflight may inspect history while the normal runtime gate rem
   assert.equal(inspected.history.state, 'history_present'); assert.equal(f.calls.length, 9)
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'existing_herdr_session_requires_handoff' })
   await f.write(savedFile(f.config), JSON.stringify({ version: 3, workspaces: [], annotation: 'x'.repeat(65536) }))
-  assert.equal((await readSessionHistory(f.config)).state, 'empty_current_format')
-  await assert.rejects(inspectInstalled(f.config, f.run), { code: 'existing_herdr_session_requires_handoff' })
+  assert.equal((await inspectInstalled(f.config, f.run)).history.state, 'empty_current_format')
 })
 async function observationFixture(t) {
   const f = await nativeInstalledFixture(t), calls = [], marker = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'herdr.sock')

@@ -1,18 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import { programDeployment, programDeploymentMain, runSelectedProgram, prepareProfileSwitch, archiveProfileSwitch, commitProfileSwitch, reconcileProfileSwitch, createOwnerAdmissionReader, reconcileProfileSwitchWithOwner } from './program-deployment.mjs'
 import { verifyCandidate, programProfileHash } from './candidate.mjs'
 import { digest } from './endpoint.mjs'
-import { StateStore, acquireLeases } from './lifecycle.mjs'
+import { StateStore, EndpointLifecycle, acquireLeases } from './lifecycle.mjs'
 import { captureSessionContinuation } from './session-continuation.mjs'
 import { ForegroundHost, runForeground } from './host.mjs'
 import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
-import { attemptEvidence, recoveryConfigurationHash } from './host-recovery.mjs'
+import { attemptEvidence } from './host-recovery.mjs'
 import { programPackage } from './test-support/program-package.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -30,6 +31,85 @@ async function fixture(t, { runtimeRequest = false } = {}) {
   return { ...f, root, a, b, manager, originalFiles, originals }
 }
 const apply = (f, pkg, mode = 'install') => programDeploymentMain([mode, '--root', f.root, '--source', pkg.directory, '--manifest-sha256', pkg.hash])
+for (const [kind, expression, expected, fallback = 'deployment_operation_failed'] of [
+  ['product', "Object.assign(new Error('PRIVATE'), {code:'host_recovery_process_evidence_unavailable'})", 'host_recovery_process_evidence_unavailable'],
+  ['plain', "new Error('PRIVATE')", {name:'Error'}],
+  ['filesystem', "Object.assign(new Error('PRIVATE'), {code:'EEXIST', syscall:'open PRIVATE'})", {code:'EEXIST', syscall:'open', name:'Error'}],
+  ['cause', "new Error('PRIVATE', {cause:Object.assign(new TypeError('PRIVATE'), {syscall:'read PRIVATE'})})", {syscall:'read', name:'TypeError'}],
+  ['numeric', "new Error('PRIVATE', {cause:Object.assign(new Error('PRIVATE'), {code:17})})", {code:17, name:'Error'}],
+  ...['EACCES','EPERM','EROFS','ENOSPC'].map(code => [code, `Object.assign(new Error('PRIVATE'), {code:'${code}', syscall:'rename'})`, {code,syscall:'rename',name:'Error'}, code === 'ENOSPC' ? 'deployment_space_unavailable' : 'deployment_storage_read_only'])
+]) test(`deploy stderr ${kind}`, async t => {
+  const f = await fixture(t)
+  const preload = `import {StateStore} from ${JSON.stringify(new URL('./lifecycle.mjs', import.meta.url).href)}; StateStore.prototype.load = function () {throw ${expression}}`
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(new URL('./endpoint.mjs', import.meta.url)), 'deploy','recover','--root',f.root], {stdio:['ignore','pipe','pipe']})
+  let stderr = '', stdout = ''
+  child.stdout.on('data', data => { stdout += data }); child.stderr.on('data', data => { stderr += data })
+  assert.equal(await new Promise((resolve,reject) => { child.once('error', reject); child.once('close', resolve) }), 2)
+  assert.equal(stdout, '')
+  assert.equal(stderr.trimEnd().split('\n').length, 1)
+  const output = JSON.parse(stderr)
+  if (typeof expected === 'string') return assert.deepEqual(output, {error:expected})
+  assert.match(output.details?.frame ?? '', /^deployment\.mjs:\d+$/)
+  assert.deepEqual(output, {error:fallback, details:{...expected,frame:output.details.frame}})
+})
+
+for (const [entry, code] of [['installation','session_fixture'], ['setup','catalog_fixture'], ['installation',null]]) {
+  test(`entry stderr ${entry} ${code ?? 'plain'}`, async t => {
+    const f = await fixture(t)
+    const details = {name:'TypeError'}
+    const preload = `import fs from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module';
+      fs.lstat = async () => {throw Object.assign(new TypeError('PRIVATE'), ${JSON.stringify(code ? {code,details} : {})})}; syncBuiltinESMExports()`
+    const args = entry === 'installation' ? ['dependencies','--from',f.originalFiles[0]] :
+      ['--root',f.root,'--source',f.a.directory,'--manifest-sha256',f.a.hash,'--from',f.originalFiles[0],'--transfer','disabled']
+    const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`,
+      fileURLToPath(new URL('./endpoint.mjs',import.meta.url)),entry,...args], {stdio:['ignore','pipe','pipe']})
+    let stdout = '', stderr = ''
+    child.stdout.on('data', data => { stdout += data }); child.stderr.on('data', data => { stderr += data })
+    assert.equal(await new Promise((resolve,reject) => { child.once('error',reject); child.once('close',resolve) }),2)
+    assert.equal(stdout,''); assert.equal(stderr.trimEnd().split('\n').length,1)
+    const output = JSON.parse(stderr)
+    if (code) assert.deepEqual(output,{error:code,details})
+    else {
+      assert.match(output.details?.frame ?? '', /^endpoint\.mjs:\d+$/)
+      assert.deepEqual(output,{error:'operation_failed',details:{...details,frame:output.details.frame}})
+    }
+  })
+}
+
+// A module that cannot load must not break the outermost error output.
+const packageDirectory = path.dirname(fileURLToPath(import.meta.url))
+for (const [kind, damage] of [
+  ['missing deployment', directory => fs.rm(path.join(directory, 'deployment.mjs'))],
+  ['broken deployment', directory => fs.writeFile(path.join(directory, 'deployment.mjs'), 'export function errorDetails(error) {\n')],
+  ['missing lifecycle', directory => fs.rm(path.join(directory, 'lifecycle.mjs'))]
+]) test(`load failure stderr ${kind}`, async t => {
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'endpoint load failure ')))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const pkg = path.join(base, 'package'), root = path.join(base, 'root')
+  await fs.mkdir(pkg); await fs.mkdir(root)
+  for (const file of await fs.readdir(packageDirectory)) if (/\.(?:mjs|json)$/.test(file)) await fs.copyFile(path.join(packageDirectory, file), path.join(pkg, file))
+  await damage(pkg)
+  const child = spawn(process.execPath, [path.join(pkg, 'endpoint.mjs'), 'deploy', 'status', '--root', root], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let stdout = '', stderr = ''
+  child.stdout.on('data', data => { stdout += data }); child.stderr.on('data', data => { stderr += data })
+  assert.equal(await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) }), 2)
+  assert.equal(stdout, ''); assert.equal(stderr, '{"error":"operation_failed"}\n')
+})
+
+async function observeAndStop(root, expected, run = runSelectedProgram) {
+  const input = new PassThrough(), output = new PassThrough()
+  let seen = false
+  output.on('data', chunk => {
+    const state = JSON.parse(String(chunk))
+    if (state.phase === 'running' && state.attention === expected) {
+      seen = true; input.end('{"action":"stop"}\n')
+    }
+  })
+  const timeout = setTimeout(() => { if (!input.writableEnded) input.end('{"action":"stop"}\n') }, 3000)
+  try { assert.equal(await run(root, { input, output }), 0); assert.ok(seen, expected) }
+  finally { clearTimeout(timeout) }
+}
+
 async function preserve(f) { assert.deepEqual(await Promise.all(f.originalFiles.map(p => fs.readFile(p))), f.originals) }
 
 test('selected deploy run forwards native binding using the current profile, rejects the old writer and fences profile preparation', async t => {
@@ -41,9 +121,13 @@ test('selected deploy run forwards native binding using the current profile, rej
   // Selected-package boundary only. The separate deploy/official-Pi integration
   // runs the actual foreground host and native extension, with zero inference.
   const wrapper = `import fs from 'node:fs/promises'; import path from 'node:path';
+import { nativePiCatalogHostOptions } from './pi-native-catalog-profile.mjs';
 export const piNativeCatalogBindingVersion = 1;
-export async function runForeground({ root, piNativeCatalog }) {
+export async function runForeground({ root, requestedPiCatalogProvider }) {
   const config = JSON.parse(await fs.readFile(path.join(root, 'config/endpoint.json'), 'utf8'));
+  const packageRoot = import.meta.dirname;
+  const manifest = JSON.parse(await fs.readFile(path.join(packageRoot, 'candidate.json'), 'utf8'));
+  const { piNativeCatalog } = await nativePiCatalogHostOptions({config, packageRoot, manifest, requestedProviderId:requestedPiCatalogProvider});
   return piNativeCatalog?.providerId === 'existing-magpie' && piNativeCatalog.profileDir === config.piConfigDir ? 0 : 3;
 }\n`
   const entry = path.join(f.a.directory, 'host.mjs'); await fs.writeFile(entry, wrapper)
@@ -51,7 +135,6 @@ export async function runForeground({ root, piNativeCatalog }) {
   await fs.writeFile(path.join(f.a.directory, 'candidate.json'), JSON.stringify(f.a.manifest)); f.a.hash = await digest(path.join(f.a.directory, 'candidate.json'))
   await apply(f, f.a)
   await assert.rejects(runSelectedProgram(f.root, { piCatalogBinding: () => assert.fail('retired writer must not execute') }), {code:'deployment_pi_catalog_file_sync_retired'})
-  await assert.rejects(programDeploymentMain(['run','--root',f.root,'--pi-catalog-provider','existing-magpie']),{code:'catalog_native_profile_not_prepared'})
   assert.equal((await programDeploymentMain(['prepare-pi-catalog','--root',f.root,'--request-id',randomUUID(),'--provider','existing-magpie'])).state,'prepared_native_catalog')
   assert.equal(await runSelectedProgram(f.root),0)
   assert.equal((await programDeploymentMain(['run', '--root', f.root, '--pi-catalog-provider', 'existing-magpie'])).hostExitCode, 0)
@@ -59,9 +142,6 @@ export async function runForeground({ root, piNativeCatalog }) {
   f.b.manifest.native_pi_catalog={...f.b.manifest.native_pi_catalog,bindingVersion:0}
   await fs.writeFile(path.join(f.b.directory,'candidate.json'),JSON.stringify(f.b.manifest));f.b.hash=await digest(path.join(f.b.directory,'candidate.json'))
   await apply(f,f.b,'update')
-  await assert.rejects(runSelectedProgram(f.root),{code:'catalog_native_package_unsupported'})
-  await fs.writeFile(path.join(f.manager.lifecycleDirectory,'profile-switch-pending.json'),'{}')
-  await assert.rejects(runSelectedProgram(f.root),{code:'deployment_profile_switch_recovery_required'})
 })
 
 test('owner SDK adapter uses only existing GETs and stops on authentication or target mismatch without retry', async () => {
@@ -111,13 +191,20 @@ test('offline local profile commit resumes after both publications without repla
   assert.deepEqual(await fs.readFile(path.join(history, `${options.requestId}.lifecycle.json`)), stateRaw)
   assert.equal(await fs.readFile(attempt, 'utf8'), 'SYNTHETIC UNKNOWN RECEIPT')
   assert.notEqual(JSON.parse(await fs.readFile(store.file)).sessionContinuation.binding, continuation.binding)
-  await assert.rejects(runSelectedProgram(f.root), { code: 'deployment_profile_switch_recovery_required' })
+  await observeAndStop(f.root, 'host_profile_switch_recovery_required')
   await assert.rejects(commitProfileSwitch({ ...options, rollback: true }, { inspect, observe, checkpoint: async p => { if (p === 'lifecycle_published') throw new Error('synthetic rollback interruption') } }))
   assert.equal((await commitProfileSwitch({ ...options, rollback: true }, { inspect, observe })).state, 'local_profile_rolled_back')
+  const { recoverPendingProfile } = await import('./program-deployment.mjs')
+  const publications = []
+  await recoverPendingProfile(options, { inspect, observe, checkpoint: async phase => {
+    if (phase.endsWith('_published')) publications.push(phase)
+  } })
+  assert.deepEqual(publications, ['configuration_published', 'lifecycle_published', 'lifecycle_published', 'configuration_published'])
+  await fs.stat(path.join(f.manager.lifecycleDirectory, 'profile-switch-pending.json'))
   assert.deepEqual(await fs.readFile(f.manager.configFile), configRaw)
   assert.deepEqual(await fs.readFile(store.file), stateRaw)
   assert.equal(await fs.readFile(attempt, 'utf8'), 'SYNTHETIC UNKNOWN RECEIPT')
-  await assert.rejects(runSelectedProgram(f.root), { code: 'deployment_profile_switch_recovery_required' })
+  await observeAndStop(f.root, 'host_profile_switch_recovery_required')
   const ownerId = randomUUID(), targetId = randomUUID(), pauseRequestId = randomUUID()
   const binding = { root: f.root, requestId: options.requestId, direction: 'rollback', ownerId, targetId, runtimeId: f.config.runtimeId, instanceId: f.config.instanceId,
     pauseRequestId, previousRevision: '9007199254740993', revision: '9007199254740994', configSha256: 'a'.repeat(64), targetFingerprint: 'b'.repeat(64),
@@ -185,16 +272,7 @@ test('profile preparation fixes original hashes, is reentrant, and blocks host s
   await fs.writeFile(archivedConfig, 'SYNTHETIC FOREIGN CHANGE')
   await assert.rejects(archiveProfileSwitch(options), { code: 'deployment_profile_switch_archive_conflict' })
   assert.equal(await fs.readFile(archivedConfig, 'utf8'), 'SYNTHETIC FOREIGN CHANGE')
-  let started = false
-  const host = new ForegroundHost({ root: f.root, createTestRuntime: async () => { started = true; throw new Error('must not start') } })
-  await assert.rejects(host.start(), { code: 'host_profile_switch_recovery_required' })
-  await assert.rejects(runSelectedProgram(f.root), { code: 'deployment_profile_switch_recovery_required' })
-  const input = new PassThrough(), output = new PassThrough(); let observed = ''
-  output.on('data', chunk => { observed += chunk })
-  assert.equal(await runForeground({ root: f.root, input, output }), 2)
-  assert.match(observed, /host_profile_switch_recovery_required/)
-  input.destroy(); output.destroy()
-  assert.equal(started, false)
+  await observeAndStop(f.root, 'host_profile_switch_recovery_required')
   assert.deepEqual(await fs.readFile(f.manager.configFile), configRaw)
   assert.deepEqual(await fs.readFile(store.file), lifecycleRaw)
   assert.equal(await fs.readFile(attempt, 'utf8'), 'SYNTHETIC UNKNOWN RECEIPT')
@@ -213,16 +291,15 @@ test('portable program installs, updates, rolls back and runs the selected real 
   let output = '', stderr = ''; const ended = new Promise(resolve => child.once('close', code => resolve(code)))
   const timeout = setTimeout(() => child.kill(), 15000)
   try {
-    await new Promise((resolve, reject) => {
-      child.once('error', reject); child.once('exit', () => reject(new Error(stderr || 'host exited before running')))
-      child.stderr.on('data', c => { stderr += c })
-      child.stdout.on('data', c => { output += c; if (output.includes('"phase":"running"')) resolve() })
+    child.stderr.on('data', c => { stderr += c }); child.stdout.on('data', c => {
+      output += c
+      if (!child.stdin.writableEnded && output.includes('"attention":"runtime_input_missing"')) child.stdin.end('{"action":"stop"}\n')
     })
-    const before = await fs.readFile(f.manager.file)
-    assert.equal((await apply(f, f.b, 'update')).reason, 'endpoint_owned')
-    assert.deepEqual(await fs.readFile(f.manager.file), before)
-    child.stdin.end('{"action":"stop"}\n')
     assert.equal(await ended, 0, stderr)
+    assert.ok(output.trim().split('\n').map(JSON.parse).some(state => state.phase === 'running' && state.attention === 'runtime_input_missing'))
+    const before = await fs.readFile(f.manager.file), release = await acquireLeases([`host:${f.root}`],f.manager.lifecycleDirectory)
+    try { assert.equal((await apply(f, f.b, 'update')).reason, 'endpoint_owned') } finally { await release() }
+    assert.deepEqual(await fs.readFile(f.manager.file), before)
   } finally { clearTimeout(timeout); if (child.exitCode === null) { child.kill(); await ended } }
   assert.equal((await apply(f, f.b, 'update')).state, 'selected')
   assert.ok(output.includes('"ready":false'))
@@ -273,13 +350,53 @@ test('ordinary workspace checkpoint survives program changes and changed data ro
   assert.equal((await f.manager.read()).current, f.b.hash)
 })
 
-test('pending transaction prevents launch, recovery retains selection, and altered packages never execute', async t => {
+for (const phase of ['stage_prepared', 'switch_prepared', 'switch_selected']) test(`N6 deploy run recovers ${phase} using the committed selection`, async t => {
+  const f = await fixture(t, { runtimeRequest: true })
+  await apply(f, f.a)
+  if (phase !== 'stage_prepared') await f.manager.stage(f.b.directory, f.b.hash)
+  const interrupted = await programDeployment(f.root, { checkpoint: point => {
+    if (point === phase) throw new Error('simulated interruption')
+  } })
+  await assert.rejects(phase === 'stage_prepared' ? interrupted.stage(f.b.directory, f.b.hash) : interrupted.select(f.b.hash, 'update'), { code: 'deployment_operation_failed' })
+  assert.ok((await f.manager.read()).pending)
+  const input = new PassThrough(), output = new PassThrough()
+  output.once('data', () => input.end('{"action":"stop"}\n'))
+  assert.equal(await runSelectedProgram(f.root, { input, output }), 0)
+  const recovered = await f.manager.read()
+  assert.equal(recovered.pending, null)
+  assert.equal(recovered.current, phase === 'switch_selected' ? f.b.hash : f.a.hash)
+  assert.equal(recovered.previous, phase === 'switch_selected' ? f.a.hash : null)
+  await preserve(f)
+})
+
+test('N10 previous release reads all three state files written by the current release', { skip: !process.env.ENDPOINT_PREVIOUS_READER_ROOT }, async t => {
+  const f = await fixture(t, { runtimeRequest: true })
+  const legacy = process.env.ENDPOINT_PREVIOUS_READER_ROOT
+  const [oldDeployment, oldHost, oldLifecycle] = await Promise.all(['deployment.mjs', 'host.mjs', 'lifecycle.mjs'].map(file => import(pathToFileURL(path.join(legacy, file)).href)))
+  await apply(f, f.a)
+  const host = new ForegroundHost({ root: f.root, createTestRuntime: async ({ stateDirectory }) => {
+    const children = new Set()
+    const driver = {
+      validate: async () => {}, hostStatus: async () => ({ running: false }),
+      start: async component => { children.add(component) }, waitReady: async () => {},
+      alive: component => children.has(component), stop: async component => { children.delete(component) },
+    }
+    return new EndpointLifecycle({ driver, store: new StateStore(stateDirectory, f.config.deviceId), acquire: async () => async () => {} })
+  } })
+  try {
+    await host.start()
+    assert.equal((await oldHost.readHostStatus(f.root)).runId, host.runId)
+    assert.equal((await new oldLifecycle.StateStore(f.manager.lifecycleDirectory, f.config.deviceId).load()).phase, 'running')
+    assert.equal((await oldDeployment.readDeploymentState(f.manager.layout, f.config.deviceId)).current, f.a.hash)
+  } finally { if (host.release) await host.stop() }
+})
+
+test('altered selected host payload never executes', async t => {
   const f = await fixture(t); await apply(f, f.a); await f.manager.stage(f.b.directory, f.b.hash)
   const interrupted = await programDeployment(f.root, { checkpoint: async phase => { if (phase === 'switch_selected') throw new Error('fixture interruption') } })
   await assert.rejects(interrupted.select(f.b.hash, 'update'))
-  const input = new PassThrough(), output = new PassThrough(); input.end('{"action":"stop"}\n')
-  await assert.rejects(runSelectedProgram(f.root, { input, output }), { code: 'deployment_recovery_required' })
   assert.equal((await f.manager.recover()).manifestSha256, f.b.hash)
+  const input = new PassThrough(), output = new PassThrough(); input.end('{"action":"stop"}\n')
   const target = path.join(f.manager.layout.packages, f.b.hash)
   await fs.appendFile(path.join(target, 'host.mjs'), '\nthrow new Error("MUST NEVER EXECUTE")')
   await assert.rejects(runSelectedProgram(f.root, { input, output }), { code: 'candidate_payload_changed' })
@@ -307,27 +424,6 @@ test('read-only or full publication keeps previous program; unknown files remain
   await fs.symlink(f.a.directory, path.join(f.b.directory, 'linked-package'), 'junction')
   await assert.rejects(verifyCandidate(f.b.directory, f.b.hash), { code: 'candidate_link_rejected' })
   await preserve(f)
-})
-
-test('inherited selection lease stays held when component cleanup fails and is released only after explicit retry', async t => {
-  const f = await fixture(t), key = `host:${f.root}`
-  const inherited = await acquireLeases([key], f.manager.lifecycleDirectory)
-  let failStop = true
-  const runtime = {
-    release: true, start: async () => {},
-    snapshot: () => ({ phase: 'running', attention: null, cleanupAttention: null, journal: 'observed', restartsInWindow: 0 }),
-    stop: async () => { if (failStop) throw Object.assign(new Error('owned stop unknown'), { code: 'herdr_stop_unknown' }); runtime.release = null },
-  }
-  const host = new ForegroundHost({ root: f.root, inheritedHostLease: inherited, createTestRuntime: async () => runtime })
-  try {
-    await host.start()
-    assert.equal(await host.stop(), false)
-    assert.equal(host.phase, 'stop_failed'); assert.ok(host.release)
-    await assert.rejects(acquireLeases([key], f.manager.lifecycleDirectory), { code: 'endpoint_already_owned' })
-    failStop = false
-    assert.equal(await host.stop(), true); assert.equal(host.release, null)
-    const release = await acquireLeases([key], f.manager.lifecycleDirectory); await release()
-  } finally { failStop = false; if (host.release) await host.stop() }
 })
 
 
@@ -389,9 +485,7 @@ async function retainedFixture(t) {
   await fs.mkdir(path.dirname(logFile), { recursive: true })
   await fs.writeFile(logFile, JSON.stringify({ schema: 1, runId: run, phase: 'starting', at: status.updatedAt - 10000 }) + '\n')
   const state = await f.manager.lifecycleStore.load()
-  await f.manager.lifecycleStore.save({ ...state, sessionContinuation: await captureSessionContinuation(f.config), infrastructureRecovery: {
-    schema: 1, fromState: 'a'.repeat(64), run: randomUUID(), configuration: recoveryConfigurationHash(await fs.readFile(f.manager.configFile, 'utf8'), await fs.readFile(f.manager.runtimeFile, 'utf8')),
-    attempts: await attemptEvidence(f.config), previousPhase: 'needs_attention', previousAttention: 'herdr_observation_unknown', businessReplayed: false } })
+  await f.manager.lifecycleStore.save({ ...state, sessionContinuation: await captureSessionContinuation(f.config) })
   let observations = 0
   const options = { inspect: async () => ({ config: f.config, assertUnchanged() {} }),
     observe: async () => { observations++; return { ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true } } }
@@ -403,13 +497,7 @@ async function retainedFixture(t) {
 async function orphanRetentionFixture(t) {
   const f = await retainedFixture(t), state = await f.manager.lifecycleStore.load(), status = JSON.parse(await fs.readFile(f.statusFile))
   status.phase = 'running'; await fs.writeFile(f.statusFile, JSON.stringify(status))
-  const prior = { ...state, phase: 'running', attention: null }; delete prior.sessionContinuation
-  const original = JSON.stringify(prior), fromState = createHash('sha256').update(original).digest('hex')
-  const backup = path.join(f.manager.lifecycleDirectory, `lifecycle-before-recheck-${fromState}.json`)
-  await fs.writeFile(backup, original)
-  await f.manager.lifecycleStore.save({ ...state, infrastructureRecovery: { ...state.infrastructureRecovery, run: status.runId,
-    fromState, previousPhase: 'running', previousAttention: null } })
-  return { ...f, backup }
+  return f
 }
 
 test('a verified stopped native program update retains a stale official marker without deleting it or replaying unknown history', async t => {
@@ -426,14 +514,10 @@ test('a verified stopped native program update retains a stale official marker w
   await preserve(f)
 })
 
-for (const kind of ['no_recovery', 'missing_status_proof', 'live_server', 'unknown_probe', 'malformed_marker']) test(`a retained Herdr marker refuses ${kind} without altering selection or task evidence`, async t => {
+for (const kind of ['missing_status_proof', 'live_server', 'unknown_probe', 'malformed_marker']) test(`a retained Herdr marker refuses ${kind} without altering selection or task evidence`, async t => {
   const f = await retainedFixture(t), marker = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'herdr.sock')
   const generation = kind === 'malformed_marker' ? 'not-an-official-marker' : '12345:1770000000000000000'
   await fs.mkdir(path.dirname(marker), { recursive: true }); await fs.writeFile(marker, generation)
-  if (kind === 'no_recovery') {
-    const state = await f.manager.lifecycleStore.load(); delete state.infrastructureRecovery
-    await f.manager.lifecycleStore.save(state)
-  }
   f.manager.observe = async () => {
     if (kind === 'unknown_probe') throw new Error('synthetic unreadable native status')
     return { ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true,
@@ -473,8 +557,6 @@ for (const kind of ['generation', 'removed', 'live_server', 'attempt']) test(`a 
 test('a retained marker needs the same recovery proof even when the attempt directory is empty', async t => {
   const f = await retainedFixture(t), marker = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'herdr.sock')
   await fs.rm(path.dirname(path.dirname(f.attempt)), { recursive: true }) // this fixture's own synthetic task only
-  const state = await f.manager.lifecycleStore.load(); state.infrastructureRecovery.attempts = await attemptEvidence(f.config)
-  await f.manager.lifecycleStore.save(state)
   await fs.mkdir(path.dirname(marker), { recursive: true }); await fs.writeFile(marker, '12345:1770000000000000000')
   f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true, herdrAbsent: true })
   assert.equal((await f.manager.select(f.b.hash, 'update')).state, 'selected')
@@ -482,36 +564,12 @@ test('a retained marker needs the same recovery proof even when the attempt dire
 })
 
 test('orphaned-running recovery permits the compatible program switch without restarting the old home-mapped host', async t => {
-  const f = await orphanRetentionFixture(t), before = await fs.readFile(f.manager.lifecycleStore.file), backup = await fs.readFile(f.backup)
+  const f = await orphanRetentionFixture(t), before = await fs.readFile(f.manager.lifecycleStore.file)
   assert.equal((await f.manager.select(f.b.hash, 'update')).state, 'selected')
   assert.equal((await f.manager.read()).current, f.b.hash)
-  assert.deepEqual(await fs.readFile(f.manager.lifecycleStore.file), before); assert.deepEqual(await fs.readFile(f.backup), backup)
+  assert.deepEqual(await fs.readFile(f.manager.lifecycleStore.file), before)
   assert.equal(JSON.parse(await fs.readFile(f.statusFile)).phase, 'running', 'never fabricate an original clean exit')
   assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)
-})
-
-test('orphaned-running recovery refuses old-reader rollback before changing the selected program', async t => {
-  const f = await orphanRetentionFixture(t)
-  delete f.b.manifest.native_running_recovery
-  await fs.writeFile(path.join(f.b.directory, 'candidate.json'), JSON.stringify(f.b.manifest))
-  const hash = await digest(path.join(f.b.directory, 'candidate.json'))
-  await f.manager.stage(f.b.directory, hash)
-  const before = await fs.readFile(f.manager.file)
-  await assert.rejects(f.manager.select(hash, 'update'), { code: 'deployment_running_recovery_unsupported' })
-  assert.deepEqual(await fs.readFile(f.manager.file), before)
-  assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)
-})
-
-test('orphaned-running recovery cannot use a changed backup or a different cached run as retention evidence', async t => {
-  for (const kind of ['backup', 'run']) {
-    const f = await orphanRetentionFixture(t), before = await fs.readFile(f.manager.file)
-    if (kind === 'backup') await fs.appendFile(f.backup, '\n')
-    else { const status = JSON.parse(await fs.readFile(f.statusFile)); status.runId = randomUUID(); await fs.writeFile(f.statusFile, JSON.stringify(status)) }
-    if (kind === 'backup') await assert.rejects(f.manager.select(f.b.hash, 'update'), { code: 'deployment_retained_recovery_mismatch' })
-    else assert.equal((await f.manager.select(f.b.hash, 'update')).reason, 'task_handoff_unverified')
-    assert.deepEqual(await fs.readFile(f.manager.file), before)
-    assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)
-  }
 })
 
 test('compatible stopped program switch retains the original durable unknown checkpoint and never claims a business handoff', async t => {
@@ -551,12 +609,8 @@ test('interrupted retained-history selection requires recovery and preserves the
   await preserve(f)
 })
 
-for (const kind of ['no_recovery', 'wrong_configuration', 'changed_attempt', 'status_running', 'status_attention', 'agent_history', 'native_unknown', 'unverified_principal']) test(`historical retention refuses ${kind} without changing original task or selection`, async t => {
+for (const kind of ['agent_history', 'native_unknown', 'unverified_principal']) test(`historical retention refuses ${kind} without changing original task or selection`, async t => {
   const f = await retainedFixture(t), state = await f.manager.lifecycleStore.load()
-  if (kind === 'no_recovery') { delete state.infrastructureRecovery; await f.manager.lifecycleStore.save(state) }
-  if (kind === 'wrong_configuration') { state.infrastructureRecovery.configuration = 'b'.repeat(64); await f.manager.lifecycleStore.save(state) }
-  if (kind === 'changed_attempt') await fs.writeFile(f.attempt, f.raw + '\n')
-  if (kind.startsWith('status_')) { const status = JSON.parse(await fs.readFile(f.statusFile)); if (kind === 'status_running') status.phase = 'running'; else status.attention = 'connector_authentication_required'; await fs.writeFile(f.statusFile, JSON.stringify(status)) }
   if (kind === 'agent_history') { const snapshot = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'session.json'); await fs.mkdir(path.dirname(snapshot), { recursive: true }); await fs.writeFile(snapshot, JSON.stringify({ version: 3, workspaces: [{ id: 'original', tabs: [{ panes: { p: { cwd: f.config.sourceRoot, agent_session: { original: true } } } }] }] })) }
   if (kind === 'native_unknown') f.manager.observe = async () => { throw new Error('synthetic unknown native ownership') }
   if (kind === 'unverified_principal') f.manager.observe = async () => ({ ownerVerified: false, oldHostAbsent: true, referencedProcessesAbsent: true })
@@ -568,10 +622,10 @@ for (const kind of ['no_recovery', 'wrong_configuration', 'changed_attempt', 'st
   await preserve(f)
 })
 
-for (const changed of ['attempt', 'status', 'run_log', 'configuration', 'lifecycle']) test(`retained evidence CAS rejects ${changed} changed after native observation`, async t => {
+for (const changed of ['attempt', 'status', 'configuration', 'lifecycle']) test(`retained evidence CAS rejects ${changed} changed after native observation`, async t => {
   const f = await retainedFixture(t)
   f.manager.observe = async () => {
-    const file = { attempt: f.attempt, status: f.statusFile, run_log: f.logFile, configuration: f.manager.configFile, lifecycle: f.manager.lifecycleStore.file }[changed]
+    const file = { attempt: f.attempt, status: f.statusFile, configuration: f.manager.configFile, lifecycle: f.manager.lifecycleStore.file }[changed]
     await fs.appendFile(file, '\n')
     return { ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: true }
   }
@@ -614,12 +668,8 @@ test('actual CLI reports deferred with exit2 and completed selection with exit0'
 async function stoppedObservationRetention(t) {
   const f = await retainedFixture(t), state = await f.manager.lifecycleStore.load(), status = JSON.parse(await fs.readFile(f.statusFile))
   status.attention = 'herdr_observation_unknown'; await fs.writeFile(f.statusFile, JSON.stringify(status))
-  const prior = { ...state, phase: 'stopped', attention: 'herdr_observation_unknown' }; delete prior.infrastructureRecovery
-  const original = JSON.stringify(prior), fromState = createHash('sha256').update(original).digest('hex')
-  const backup = path.join(f.manager.lifecycleDirectory, `lifecycle-before-recheck-${fromState}.json`)
-  await fs.writeFile(backup, original)
-  await f.manager.lifecycleStore.save({ ...state, infrastructureRecovery: { ...state.infrastructureRecovery, run: status.runId, fromState, previousPhase: 'stopped' } })
-  return { ...f, backup }
+  await f.manager.lifecycleStore.save({ ...state, phase: 'stopped', attention: 'herdr_observation_unknown' })
+  return f
 }
 test('stopped observation recheck permits a compatible update while preserving original status and unknown receipt', async t => {
   const f = await stoppedObservationRetention(t), status = await fs.readFile(f.statusFile), state = await fs.readFile(f.manager.lifecycleStore.file)
@@ -627,19 +677,10 @@ test('stopped observation recheck permits a compatible update while preserving o
   assert.deepEqual(await fs.readFile(f.statusFile), status); assert.deepEqual(await fs.readFile(f.manager.lifecycleStore.file), state)
   assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)
 })
-for (const kind of ['backup', 'wrong_run', 'live_component', 'old_reader']) test(`stopped observation update retains ${kind} rejection`, async t => {
+test('stopped observation update retains live_component rejection', async t => {
   const f = await stoppedObservationRetention(t)
-  let target = f.b.hash
-  if (kind === 'backup') await fs.appendFile(f.backup, '\n')
-  if (kind === 'wrong_run') { const s = JSON.parse(await fs.readFile(f.statusFile)); s.runId = randomUUID(); await fs.writeFile(f.statusFile, JSON.stringify(s)) }
-  if (kind === 'live_component') f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: false })
-  if (kind === 'old_reader') {
-    delete f.b.manifest.native_stopped_observation_recovery
-    await fs.writeFile(path.join(f.b.directory, 'candidate.json'), JSON.stringify(f.b.manifest))
-    target = await digest(path.join(f.b.directory, 'candidate.json')); await f.manager.stage(f.b.directory, target)
-  }
+  f.manager.observe = async () => ({ ownerVerified: true, oldHostAbsent: true, referencedProcessesAbsent: false })
   const before = await fs.readFile(f.manager.file)
-  if (kind === 'wrong_run') assert.equal((await f.manager.select(target, 'update')).reason, 'task_handoff_unverified')
-  else await assert.rejects(f.manager.select(target, 'update'), { code: kind === 'backup' ? 'deployment_retained_recovery_mismatch' : kind === 'old_reader' ? 'deployment_stopped_recovery_unsupported' : 'deployment_retained_processes_unknown' })
+  await assert.rejects(f.manager.select(f.b.hash, 'update'), { code: 'deployment_retained_processes_unknown' })
   assert.deepEqual(await fs.readFile(f.manager.file), before); assert.equal(await fs.readFile(f.attempt, 'utf8'), f.raw)
 })

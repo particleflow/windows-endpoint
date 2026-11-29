@@ -99,7 +99,7 @@ origin alias, queue reset or new transfer service.
 
 The subsequent endpoint fix adopts the shared syntax contract at Memoh
 `91149ad7` for native references and historical schema decoding; see
-[API base configuration and existing-binding limits](existing-installations-plan.md#existing-transfer-plugin-reference).
+[API base configuration and existing-binding limits](existing-installations-plan.md#producer-and-update-boundaries).
 The original routing probe and build failure above remain historical evidence.
 Accepting the correct prefix does not complete positive TLS, real task recovery
 or production PC/NAS acceptance, and does not implement dynamic route selection.

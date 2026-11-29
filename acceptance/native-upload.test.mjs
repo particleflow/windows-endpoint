@@ -17,9 +17,9 @@ function fixture(){
     task:{operation_id:id(1),bot_id:id(2),user_id:id(3),session_id:id(4),target_id:id(5),run_id:'synthetic-run',
       attempt:'a'.repeat(32),generation:'b'.repeat(32),root_hash:'c'.repeat(64)},artifact:{source_ref:'acceptance.bin',mime:'application/octet-stream'}}
   const reference=expectedFile(closed),delivery_id=reference.delivery_id
-  const before={status:0,value:{delivery_id,phase:'queued',offset:0,admitted:true,registered:true,associated:false,feedback_status:'recorded'}}
+  const before={status:0,value:{delivery_id,phase:'queued',offset:0,admitted:true,registered:true,associated:false}}
   const ready={status:0,value:{delivery_id,phase:'ready',offset:bytes.length,admitted:true,registered:true,associated:true,
-    feedback_status:'recorded',association_state:'committed',reference}}
+    association_state:'committed',reference}}
   const capture={schema:1,kind:'windows_native_upload_capture',producer_commit:catalog.components.transfer.revision,
     manifest_sha256:'d'.repeat(64),executable_sha256:'e'.repeat(64),source:{sha256:sum,size_bytes:bytes.length},
     before,steps:[structuredClone(ready)],after:ready,completed:true}
@@ -101,6 +101,47 @@ test('finite selected-delivery driver follows success steps, never retries unkno
   await assert.rejects(driveSelectedDelivery(async action=>action==='inspect'?capture.before:
     {status:0,value:{...progressing.value,offset:++advances}},{steps:[]},id,Date.now()+10000),/acceptance_step_limit/)
   assert.equal(advances,16)
+})
+
+test('nested source reference binds the delivery ID and selects the file under the task root',async t=>{
+  const {closed}=fixture(),{operation_id,attempt,generation}=closed.task
+  const basename=closed.artifact.source_ref
+  closed.artifact.source_ref=`bot/project/2026-11-29/${basename}`
+  const deliveryId=Source=>createHash('sha256').update(JSON.stringify({Operation:operation_id,Attempt:attempt,Generation:generation,Source})).digest('hex')
+  const expected=expectedFile(closed)
+  assert.equal(expected.delivery_id,deliveryId(closed.artifact.source_ref))
+  assert.notEqual(expected.delivery_id,deliveryId(basename))
+
+  const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'upload-nested-')))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const nested=path.join(dir,'bot','project','2026-11-29')
+  await fs.mkdir(nested,{recursive:true})
+  await fs.writeFile(path.join(nested,basename),bytes)
+  const sourceFile=path.join(dir,closed.artifact.source_ref)
+  assert.equal(sourceFile,path.join(nested,basename))
+  assert.equal((await sourceEvidence(sourceFile,closed)).sha256,sum)
+})
+
+test('source reference accepts an ordinary basename with the former reserved prefix',()=>{
+  const {closed}=fixture()
+  closed.artifact.source_ref=['memoh','delivery','example.txt'].join('_')
+  assert.doesNotThrow(()=>expectedFile(closed))
+})
+
+test('source reference accepts the exact segment, path and depth limits',()=>{
+  const {closed}=fixture()
+  closed.artifact.source_ref=['a'.repeat(64),'b'.repeat(64),'c'.repeat(64),'d'.repeat(37),'e','f','g','h'].join('/')
+  assert.equal(closed.artifact.source_ref.length,240)
+  assert.doesNotThrow(()=>expectedFile(closed))
+})
+
+test('source reference rejects invalid segments, lengths and depths',()=>{
+  const {closed}=fixture()
+  for(const source_ref of [null,'','a//b','/a','a/','a\\b','a/../b','CON/x.txt','a/nUl.txt','x./y','a/b\n',
+    `${'a'.repeat(65)}/b`,Array(4).fill('a'.repeat(60)).join('/'),Array(9).fill('a').join('/')]){
+    closed.artifact.source_ref=source_ref
+    assert.throws(()=>expectedFile(closed),{code:'acceptance_declaration_invalid'},JSON.stringify(source_ref))
+  }
 })
 
 test('source verification streams exact bytes and rejects mismatch and links without modifying source',async t=>{

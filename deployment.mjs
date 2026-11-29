@@ -2,12 +2,29 @@ import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { validateConfig, validateDirectory, transferLocations, componentRoots, isNativeRuntimeConfig } from './endpoint.mjs'
-import { acquireLeases, leaseKeys, StateStore } from './lifecycle.mjs'
+import { acquireLeases, leaseKey, leaseKeys, StateStore } from './lifecycle.mjs'
 
 // Shared program selection journal and recovery. The native program adapter
 // supplies its verifier, staging and original-work checks; no component installer.
 export class DeploymentError extends Error {
   constructor(code) { super(code); this.code = code }
+}
+export function errorDetails(error) {
+  const source = error?.cause ?? error
+  const token = value => typeof value === 'string' && /^[\w-]+$/.test(value) ? value : undefined
+  const prefix = new URL('.', import.meta.url).href
+  const frame = typeof source?.stack === 'string' ? source.stack.split('\n').filter(line => /^\s+at /.test(line))
+    .map(line => line.split(prefix)[1]?.match(/^((?:[\w-]+\/)*[\w.-]+\.mjs:\d+):\d+\)?$/)?.[1]).find(Boolean) : undefined
+  return {code:Number.isFinite(source?.code) ? source.code : token(source?.code),
+    syscall:token(typeof source?.syscall === 'string' && source.syscall.split(' ')[0]), name:token(source?.name), frame}
+}
+export function deploymentFailure(error) {
+  const code = error?.code
+  if (typeof code === 'string' && /^[a-z][a-z0-9_]*$/.test(code)) return error instanceof DeploymentError ? error : new DeploymentError(code)
+  let mapped = 'deployment_operation_failed'
+  if (['EACCES', 'EPERM', 'EROFS'].includes(code)) mapped = 'deployment_storage_read_only'
+  if (code === 'ENOSPC') mapped = 'deployment_space_unavailable'
+  return Object.assign(new DeploymentError(mapped), {details:errorDetails(error)})
 }
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 function demand(value, code) { if (!value) throw new DeploymentError(code) }
@@ -97,7 +114,7 @@ export class DeploymentTransactions {
     // The normal endpoint and this offline updater use the same lifetime leases.
     // A running/draining endpoint is deferred; this code never stops/kills it.
     let release
-    try { release = await acquireLeases([...leaseKeys(this.config), `host:${this.root}`, `deployment:${this.root}`], this.lifecycleDirectory) }
+    try { release = await acquireLeases([...await leaseKeys(this.config), await leaseKey('host', this.root), await leaseKey('deployment', this.root)], this.lifecycleDirectory) }
     catch (error) { if (error.code === 'endpoint_already_owned') return report('deferred', { reason: 'endpoint_owned' }); throw error }
     try {
       const lifecycle = await this.lifecycleStore.load()
@@ -107,10 +124,7 @@ export class DeploymentTransactions {
       if (!this.maintenanceEligible(lifecycle)) return report('deferred', { reason: 'endpoint_stop_unverified' })
       return await operation()
     } catch (error) {
-      if (error instanceof DeploymentError) throw error
-      if (/^(?:candidate|producer_upgrade|producer_session)_[a-z_]+$/.test(error.code)) throw new DeploymentError(error.code)
-      const reason = ['EACCES', 'EPERM', 'EROFS'].includes(error.code) ? 'deployment_storage_read_only' : error.code === 'ENOSPC' ? 'deployment_space_unavailable' : 'deployment_operation_failed'
-      throw new DeploymentError(reason)
+      throw deploymentFailure(error)
     } finally { await release() }
   }
   maintenanceEligible(lifecycle) { return lifecycle.phase === 'stopped' }
@@ -124,10 +138,6 @@ export class DeploymentTransactions {
     await this.checkpoint('journal_file_synced')
     await this.io.rename(temporary, this.file)
   }
-  async space(bytes = 65536) {
-    const space = await this.io.statfs(this.root)
-    demand(space.bavail * space.bsize >= bytes, 'deployment_space_unavailable')
-  }
   async initialize() {
     return this.locked(async () => {
       const existing = await this.io.readdir(this.root)
@@ -136,7 +146,6 @@ export class DeploymentTransactions {
         return report('already_initialized')
       }
       demand(existing.every(name => ['config', 'data', 'logs'].includes(name)), 'deployment_unowned_root_retained')
-      await this.space()
       for (const [name, directory] of Object.entries(this.layout)) {
         if (existing.includes(name)) await validateDirectory(directory)
         else await this.io.mkdir(directory)
@@ -182,7 +191,6 @@ export class DeploymentTransactions {
       try { await this.io.lstat(path.join(this.layout.packages, expectedHash)); throw new DeploymentError('deployment_unowned_package_retained') }
       catch (error) { if (error.code !== 'ENOENT') throw error }
       const proof = await this.proof(source, expectedHash)
-      await this.space(proof.totalBytes + 64 * 1024 ** 2)
       state.pending = { kind: 'stage', hash: expectedHash, profile: proof.profile }
       await this.write(state); await this.checkpoint('stage_prepared')
       await this.stagePayload(source, this.layout.packages, expectedHash, { checkpoint: () => this.checkpoint('stage_copying') })
@@ -202,7 +210,6 @@ export class DeploymentTransactions {
     if (state.current !== null) await this.owned(state, state.current)
     const reason = await this.work(item.profile)
     if (reason) return report('deferred', { reason })
-    await this.space()
     return report('eligible', { manifestSha256: target })
   }
   async preflight(target, mode) {

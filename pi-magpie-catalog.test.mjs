@@ -27,21 +27,24 @@ const rows = [
   ['zcode/GLM-5.3-Flash',1000000,128000,['text','image']],
 ].map(([id,context,max,input]) => ({ id, context_window:context, context_length:context, ...(max === undefined ? {} : {max_output_tokens:max}), reasoning:true, modalities:{input} }))
 
-test('observed 14-row metadata projects seven complete models and defers seven unknown outputs', () => {
+test('observed 14-row metadata projects every active model and identifies seven unknown outputs', () => {
   const result = projectMagpieCatalog({data: rows})
-  assert.equal(rows.length,14); assert.equal(result.models.length,7); assert.equal(result.gaps.length,7)
+  assert.equal(rows.length,14); assert.equal(result.models.length,14); assert.equal(result.gaps.length,7)
   assert.ok(result.gaps.every(g => g.fields.join() === 'max_output_tokens'))
   assert.equal(result.models.find(m => m.id === rows[0].id).maxTokens,393216)
   const original = {providers:{approved:{models:[{id:rows[5].id,maxTokens:77,user:'preserve'}]}}}
   const next = mergePiCatalog(original,'approved',result.models)
-  assert.deepEqual(next.providers.approved.models[0],original.providers.approved.models[0])
-  assert.equal(next.providers.approved.models.length,8)
+  assert.deepEqual(next.providers.approved.models[5],{...result.models[5],...original.providers.approved.models[0]})
+  assert.deepEqual(next.providers.approved.models.map(m=>m.id),rows.map(m=>m.id))
 })
 test('ambiguous, incomplete or paged metadata never supplies guessed capabilities', () => {
   const base = rows[0]
-  assert.equal(projectMagpieCatalog({data:[{...base,context_length:1}]}).models.length,0)
-  assert.equal(projectMagpieCatalog({data:[{...base,reasoning:undefined}]}).models.length,0)
-  assert.equal(projectMagpieCatalog({data:[{...base,modalities:undefined}]}).models.length,0)
+  for (const [row, field, gap] of [[{...base,context_length:1},'contextWindow','context'],[{...base,reasoning:undefined},'reasoning','reasoning'],[{...base,modalities:undefined},'input','input']]) {
+    const result = projectMagpieCatalog({data:[row]})
+    assert.deepEqual(result.models.map(m=>m.id),[base.id])
+    assert.equal(Object.hasOwn(result.models[0],field),false)
+    assert.deepEqual(result.gaps,[{id:base.id,fields:[gap]}])
+  }
   assert.throws(() => projectMagpieCatalog({data:[base,base]}))
   assert.throws(() => projectMagpieCatalog({data:[],has_more:true}))
 })
@@ -67,7 +70,7 @@ test('production binding uses exactly one bounded GET with runtime auth and reco
     return new Response(JSON.stringify({data:rows}))
   }})(config)
   const models=await binding.discover({provider:{api:'openai-completions',baseUrl:'https://approved.example/prefix/v1'},signal:new AbortController().signal})
-  assert.equal(models.length,7); assert.equal(binding.discover.gaps.length,7); assert.equal(calls,1)
+  assert.equal(models.length,14); assert.equal(binding.discover.gaps.length,7); assert.equal(calls,1)
 })
 test('CLI rejects provider flags on observer status and malformed enablement', async () => {
   await assert.rejects(hostMain(['status','--root','/unused','--pi-catalog-provider','approved']),{code:'host_arguments_invalid'})
@@ -76,7 +79,7 @@ test('CLI rejects provider flags on observer status and malformed enablement', a
 test('CLI accepts explicit enablement without inventing a runtime or profile', async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'pi-cli-')))
   t.after(() => fs.rm(root,{recursive:true,force:true}))
-  const result = spawnSync(process.execPath,[fileURLToPath(new URL('./endpoint.mjs',import.meta.url)),'host','run','--root',root,'--pi-catalog-provider','approved'],{input:'',encoding:'utf8',timeout:10000})
+  const result = spawnSync(process.execPath,[fileURLToPath(new URL('./endpoint.mjs',import.meta.url)),'host','run','--root',root,'--pi-catalog-provider','approved'],{input:'{"action":"stop"}\n',encoding:'utf8',timeout:10000})
   assert.equal(result.status,0)
   assert.equal(result.stderr,'')
   assert.equal((await fs.readdir(root)).includes('pi'),false)

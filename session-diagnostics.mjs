@@ -8,7 +8,7 @@ import { validateDirectory, programPaths, managedEnvironment, requireNativeRunti
 
 const stamp = s => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, s.nlink].join(':')
 const fail = code => { throw Object.assign(new Error(code), { code }) }
-export async function boundedRead(file, limit, { workspace = false } = {}) {
+export async function boundedRead(file, limit = Infinity, { workspace = false } = {}) {
   await validateDirectory(path.dirname(file), { workspace })
   const before = await fs.lstat(file)
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) fail('unsafe_path')
@@ -16,20 +16,14 @@ export async function boundedRead(file, limit, { workspace = false } = {}) {
   const handle = await fs.open(file, 'r')
   try {
     if (stamp(await handle.stat()) !== stamp(before)) fail('changing')
-    const buffer = Buffer.alloc(limit + 1)
-    let size = 0
-    while (size < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size)
-      if (!bytesRead) break
-      size += bytesRead
-    }
-    if (size > limit) fail('over_read_limit')
-    if (stamp(await handle.stat()) !== stamp(before) || stamp(await fs.lstat(file)) !== stamp(before)) fail('changing')
-    return buffer.subarray(0, size).toString('utf8')
+    const buffer = await handle.readFile()
+    if (buffer.length > limit) fail('over_read_limit')
+    if (buffer.length !== before.size || stamp(await handle.stat()) !== stamp(before) || stamp(await fs.lstat(file)) !== stamp(before)) fail('changing')
+    return buffer.toString('utf8')
   } finally { await handle.close() }
 }
 const reason = error => ['EACCES', 'EPERM', 'permission_denied'].includes(error?.code) ? 'permission_denied' :
-  ['unsafe_path', 'over_read_limit', 'changing', 'reparse_point_rejected', 'noncanonical_path'].includes(error?.code) ? error.code : 'unavailable'
+  ['unsafe_path', 'over_read_limit', 'changing', 'reparse_point_rejected'].includes(error?.code) ? error.code : 'unavailable'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const piReference = value => object(value) && value.source === 'herdr:pi' && value.agent === 'pi' && ['path', 'id'].includes(value.kind) && typeof value.value === 'string' && value.value.length > 0
 
@@ -84,9 +78,7 @@ export async function observeExistingSession(inspected, run = nativeQuery) {
   const result = { state: 'unverified', ownership: 'not_acquired', stopAuthority: false, serverIdentity: 'not_verified', workspaceCount: null,
     tabCount: null, paneCount: null, agentCount: null, piSessionReferences: null, businessTasks: 'not_inferred' }
   async function query(args) {
-    inspected.assertUnchanged()
     const response = await run(p.herdr, ['--session', config.session, ...args], env)
-    inspected.assertUnchanged()
     if (!response || response.status !== 0) fail('query_unavailable')
     try { return JSON.parse(response.stdout) } catch { fail('query_response_invalid') }
   }
@@ -103,7 +95,7 @@ export async function observeExistingSession(inspected, run = nativeQuery) {
     const markerBefore = await boundedRead(marker, 80)
     if (!/^\d+:\d+$/.test(markerBefore)) fail('query_marker_invalid')
     const response = await query(['api', 'snapshot']), snapshot = response?.result?.snapshot
-    if (response?.id !== 'cli:api:snapshot' || response?.result?.type !== 'session_snapshot' || snapshot?.version !== status.version || snapshot?.protocol !== status.protocol || !['workspaces', 'tabs', 'panes', 'agents'].every(k => Array.isArray(snapshot[k]) && snapshot[k].length <= 10000 && snapshot[k].every(object))) fail('query_response_invalid')
+    if (response?.id !== 'cli:api:snapshot' || response?.result?.type !== 'session_snapshot' || snapshot?.version !== status.version || snapshot?.protocol !== status.protocol || !['workspaces', 'tabs', 'panes', 'agents'].every(k => Array.isArray(snapshot[k]) && snapshot[k].every(object))) fail('query_response_invalid')
     if (await boundedRead(marker, 80) !== markerBefore) fail('query_marker_changed')
     result.state = 'observed_unowned'
     result.workspaceCount = snapshot.workspaces.length; result.tabCount = snapshot.tabs.length
@@ -111,7 +103,7 @@ export async function observeExistingSession(inspected, run = nativeQuery) {
     result.piSessionReferences = snapshot.panes.filter(pane => piReference(pane.agent_session)).length
   } catch (error) {
     result.state = error.code === 'permission_denied' || ['EACCES', 'EPERM'].includes(error.code) ? 'permission_denied' : 'query_unavailable'
-    result.reason = ['query_unavailable', 'query_response_invalid', 'query_protocol_unverified', 'query_marker_invalid', 'query_marker_changed', 'query_outcome_unknown', 'installation_changed_restart_required'].includes(error.code) ? error.code : reason(error)
+    result.reason = ['query_unavailable', 'query_response_invalid', 'query_protocol_unverified', 'query_marker_invalid', 'query_marker_changed', 'query_outcome_unknown'].includes(error.code) ? error.code : reason(error)
   }
   return result
 }

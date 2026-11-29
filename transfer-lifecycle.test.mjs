@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TransferError, TransferLifecycle, NativeTransferDriver, transferCommand } from './transfer-lifecycle.mjs'
+import { TransferError, TransferLifecycle, transferCommand } from './transfer-lifecycle.mjs'
 import { transferEnvironment } from './endpoint.mjs'
 
 // Mock command boundary only. No Go queue, TLS, NTFS or actual CLI is exercised.
 const start = Date.parse('2026-10-22T18:00:00Z')
 const decision = (state, extras = {}) => ({ schema: 'memoh.delivery.lifecycle.v1', state, next_due_at: null, error_class: 'none', ...extras })
 const output = (action, value, status = 0) => ({ status, stdout: JSON.stringify(action === 'advance-results' ?
-  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, associated: false, feedback_status: 'recorded' } : value) })
+  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, associated: false } : value) })
 function fixture(respond) {
   let now = start
   const calls = []
@@ -16,6 +16,21 @@ function fixture(respond) {
   transfer.start()
   return { transfer, calls, time: ms => { now = start + ms } }
 }
+
+for (const persisted of [true, false]) test(`N4 unknown advance is followed by fresh summary, persisted=${persisted}`, async () => {
+  let advances = 0
+  const f = fixture(action => {
+    if (action === 'lifecycle-summary') return output(action, decision(advances && persisted ? 'idle' : 'due'))
+    if (++advances === 1) return { status: null, signal: 'SIGTERM', stdout: '' }
+    return output(action, decision('idle'))
+  })
+  await f.transfer.tick()
+  assert.equal(f.transfer.snapshot().attention, 'transfer_command_outcome_unknown')
+  assert.deepEqual(f.calls, ['lifecycle-summary', 'advance-results'])
+  f.time(30_000)
+  await f.transfer.tick()
+  assert.deepEqual(f.calls.slice(2), persisted ? ['lifecycle-summary'] : ['lifecycle-summary', 'advance-results'])
+})
 
 test('due hints coalesce to one finite advance and immediate ticks cannot spin', async () => {
   const { transfer, calls, time } = fixture(action => output(action, decision('due')))
@@ -123,7 +138,7 @@ for (const action of ['lifecycle-summary', 'advance-results']) for (const status
 
 test('registered upload remains producer work across stop/restart without local delivery inference or resubmission', async () => {
   const { transfer, calls, time } = fixture(action => action === 'lifecycle-summary' ? output(action, decision('due')) : {
-    status: 0, stdout: JSON.stringify({ ...decision('due'), delivery_id: 'original-delivery', phase: 'queued', offset: 0, registered: true, admitted: false, associated: false, feedback_status: 'recorded' }),
+    status: 0, stdout: JSON.stringify({ ...decision('due'), delivery_id: 'original-delivery', phase: 'queued', offset: 0, registered: true, admitted: false, associated: false }),
   })
   await transfer.tick()
   assert.equal(transfer.snapshot().state, 'due')
@@ -136,37 +151,19 @@ test('registered upload remains producer work across stop/restart without local 
   assert.equal(transfer.snapshot().businessCompletion, 'not_inferred')
 })
 
-test('reported corruption trap: due plus nonzero advance suspends all automatic work', async () => {
-  const { transfer, calls, time } = fixture(action => output(action, decision('due'), action === 'advance-results' ? 1 : 0))
+test('nonzero due does not authorize advance until a new valid summary', async () => {
+  const { transfer, calls, time } = fixture(action => output(action, decision('due'), 1))
   await transfer.tick()
-  for (let i = 1; i <= 100; i++) { time(i * 30000); transfer.hint('network'); await transfer.tick() }
   assert.equal(transfer.snapshot().attention, 'transfer_command_outcome_unknown')
-  assert.deepEqual(calls, ['lifecycle-summary', 'advance-results'])
+  time(30000); await transfer.tick()
+  assert.deepEqual(calls, ['lifecycle-summary', 'lifecycle-summary'])
 })
 
-for (const [feedback, expected] of [[undefined, 'transfer_feedback_unknown'], ['unavailable', 'transfer_feedback_unavailable'], ['unknown', 'transfer_lifecycle_contract_invalid']]) {
-  test(`unverified feedback ${String(feedback)} suspends advance and remains rejected after restart`, async () => {
-    const { transfer, calls, time } = fixture(action => {
-      if (action === 'lifecycle-summary') return output(action, decision('due'))
-      const value = { ...decision('waiting', { error_class: 'transient', next_due_at: '2026-10-22T18:05:00Z' }), delivery_id: 'original', phase: 'queued', offset: 0, admitted: true, associated: false }
-      if (feedback !== undefined) value.feedback_status = feedback
-      return { status: 0, stdout: JSON.stringify(value) }
-    })
-    await transfer.tick(); assert.equal(transfer.snapshot().attention, expected)
-    for (let i = 1; i < 10; i++) { time(i * 1000); transfer.hint('network'); await transfer.tick() }
-    assert.deepEqual(calls, ['lifecycle-summary', 'advance-results'])
-    await transfer.stop(); transfer.start(); await transfer.tick()
-    assert.equal(transfer.snapshot().attention, expected)
-    assert.equal(transfer.snapshot().businessCompletion, 'not_inferred')
-    assert.ok(calls.every(action => ['lifecycle-summary', 'advance-results'].includes(action)), 'consumer never admits/replays a task')
-  })
-}
-
 for (const status of [0, 1]) {
-  test(`explicit inbound feedback with exit ${status} retains retry and restart without completing or replaying a task`, async () => {
+  test(`inbound download decision with exit ${status} retains retry and restart without completing or replaying a task`, async () => {
     const waiting = decision('waiting', { error_class: 'transient', next_due_at: '2026-10-22T18:05:00Z' })
     const { transfer, calls, time } = fixture(action => action === 'lifecycle-summary' ? output(action, decision('due')) : {
-      status, stdout: JSON.stringify({ ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 0, admitted: true, associated: false, feedback_status: 'not_applicable' }),
+      status, stdout: JSON.stringify({ ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 0, admitted: true, associated: false }),
     })
     await transfer.tick()
     assert.equal(transfer.snapshot().attention, null); assert.deepEqual(transfer.snapshot().decision, waiting)
@@ -179,38 +176,12 @@ for (const status of [0, 1]) {
   })
 }
 
-for (const error_class of ['busy', 'transient']) {
-  test(`${error_class} with no persisted deadline gets one read-only hint retry after 30 seconds`, async () => {
-    const { transfer, calls, time } = fixture(action => output(action, decision('unknown', { error_class }), 1))
-    await transfer.tick(); time(29999); await transfer.tick(); assert.equal(calls.length, 1)
-    time(30000); await transfer.tick()
-    assert.equal(transfer.snapshot().attention, `transfer_${error_class}`)
-    time(60000); await transfer.tick()
-    assert.deepEqual(calls, ['lifecycle-summary', 'lifecycle-summary'])
-  })
-}
-
-test('authentication/permission/configuration/capacity and unknown never create or replay work', async () => {
-  for (const error_class of ['authentication', 'permission', 'configuration', 'capacity', 'unknown']) {
-    const { transfer, calls } = fixture(action => output(action, decision('unknown', { error_class }), 1))
-    await transfer.tick(); transfer.hint('completion'); await transfer.tick()
-    assert.equal(transfer.snapshot().attention, `transfer_${error_class}`)
-    assert.deepEqual(calls, ['lifecycle-summary'])
-  }
-})
-
-test('event storms cannot shorten the documented 30 second host retry floor', async () => {
-  const { transfer, calls, time } = fixture(action => output(action, decision('unknown', { error_class: 'busy' }), 1))
+for (const error_class of ['busy', 'transient', 'authentication', 'permission', 'configuration', 'capacity', 'unknown']) test(`${error_class} unknown decision permits a fresh query only`, async () => {
+  const { transfer, calls, time } = fixture(action => output(action, decision('unknown', { error_class }), 1))
   await transfer.tick()
-  for (let i = 1; i < 30; i++) { time(i * 1000); transfer.hint('completion'); await transfer.tick() }
-  assert.deepEqual(calls, ['lifecycle-summary'])
+  assert.equal(transfer.snapshot().attention, `transfer_${error_class}`)
   time(30000); await transfer.tick()
   assert.deepEqual(calls, ['lifecycle-summary', 'lifecycle-summary'])
-  // Coalesced external events can authorize one further delayed read, not a
-  // fresh retry on every timer tick.
-  time(60000); await transfer.tick(); time(90000); await transfer.tick()
-  assert.equal(calls.length, 3)
-  assert.equal(transfer.snapshot().attention, 'transfer_busy')
 })
 
 test('unsupported, malformed, truncated, timeout and signal output fail closed without raw diagnostics', async () => {
@@ -226,7 +197,7 @@ test('unsupported, malformed, truncated, timeout and signal output fail closed w
     await transfer.tick(); time(60000); await transfer.tick()
     assert.ok(transfer.snapshot().attention)
     assert.equal(JSON.stringify(transfer.snapshot()).includes('private-fixture'), false)
-    assert.deepEqual(calls, ['lifecycle-summary'])
+    assert.deepEqual(calls, ['lifecycle-summary', 'lifecycle-summary'])
   }
 })
 
@@ -276,108 +247,19 @@ test('stop during preflight cancels before invocation without inventing a failed
 
 test('native command uses only fixed finite actions and official shared roots', async () => {
   const config = { bundleRoot: '/bundle', sourceRoot: '/source', herdrConfigRoot: '/config/herdr', herdrStateRoot: '/state/herdr', agenvoConfigDir: '/agenvo', piConfigDir: '/pi', transferConfigDir: '/config/herdr/plugins/config/memoh.delivery', transferStateDir: '/state/herdr/plugins/memoh.delivery' }
-  for (const action of ['enqueue-result', 'collect-result', 'advance-snapshot', 'cancel', 'retire']) assert.throws(() => transferCommand(config, action), /transfer_action_rejected/)
+  for (const action of ['enqueue-result', 'advance-snapshot', 'cancel', 'retire']) assert.throws(() => transferCommand(config, action), /transfer_action_rejected/)
   assert.deepEqual(transferCommand(config, 'advance-results').args, ['-action', 'advance-results'])
-  assert.deepEqual(transferCommand(config, 'advance-snapshots').args, ['-action', 'advance-snapshots'])
   const env = transferEnvironment(config, { HERDR_PLUGIN_CONFIG_DIR: 'polluted', HERDR_PLUGIN_STATE_DIR: 'polluted', NODE_OPTIONS: '--require=bad' })
   assert.equal(env.HERDR_PLUGIN_CONFIG_DIR, config.transferConfigDir)
   assert.equal(env.HERDR_PLUGIN_STATE_DIR, config.transferStateDir)
   assert.equal(env.NODE_OPTIONS, undefined)
-  // Missing qualifier fails before any executable is spawned or config is read.
-  await assert.rejects(new NativeTransferDriver(config).invoke('lifecycle-summary'), /transfer_component_unqualified/)
-  await assert.rejects(new NativeTransferDriver(config).invoke('advance-snapshots'), /transfer_component_unqualified/)
 })
 
-const snapshotOutput = (value = { state: 'idle', advance_scope: 'retained_upload_snapshots' }, status = 0) => ({ status, stdout: JSON.stringify(value) })
-const snapshotStep = overrides => ({ advance_scope: 'retained_upload_snapshots', delivery_id: 'original', phase: 'uploading', offset: 3, admitted: true, registered: false, associated: false, ...overrides })
-test('restricted ticks use only advance-snapshots and never infer full queue idle or invoke ordinary actions', async () => {
-  const f = fixture(action => { assert.equal(action, 'advance-snapshots'); return snapshotOutput() })
-  await Promise.all([f.transfer.tick({ snapshotsOnly: true }), f.transfer.tick({ snapshotsOnly: true })])
-  assert.deepEqual(f.calls, ['advance-snapshots'])
-  assert.equal(f.transfer.snapshot().state, 'unverified'); assert.equal(f.transfer.snapshot().decision, null)
-  f.time(29999); await f.transfer.tick({ snapshotsOnly: true }); assert.equal(f.calls.length, 1)
-  f.time(30000); await f.transfer.tick({ snapshotsOnly: true }); assert.equal(f.calls.length, 2)
-})
-test('restricted success remains bounded and ordinary summary still requires an ordinary tick', async () => {
-  const f = fixture(action => action === 'advance-snapshots' ? snapshotOutput(snapshotStep()) : output(action, decision('idle')))
-  await f.transfer.tick({ snapshotsOnly: true }); await f.transfer.tick({ snapshotsOnly: true })
-  assert.deepEqual(f.calls, ['advance-snapshots'])
-  f.time(1000); await f.transfer.tick()
-  assert.deepEqual(f.calls, ['advance-snapshots', 'lifecycle-summary'])
-})
-for (const reason of ['authentication', 'permission', 'configuration', 'capacity', 'unknown']) test(`restricted ${reason} failure stays terminal across hints without fallback`, async () => {
-  const f = fixture(() => snapshotOutput(snapshotStep({ error_class: reason }), 1))
-  await f.transfer.tick({ snapshotsOnly: true }); f.time(30000); f.transfer.hint('network'); await f.transfer.tick()
-  assert.equal(f.transfer.snapshot().attention, `transfer_${reason}`); assert.deepEqual(f.calls, ['advance-snapshots'])
-})
-
-// E3b: the server names target_drift for a refused target binding
-// (target_fingerprint_mismatch), which is not a rejected credential. The
-// endpoint keeps running with the cause recorded in the decision; one bounded
-// retry re-reads after a possible server-side rebinding, then a slow recheck
-// continues without failing closed. Credential refusals still suspend.
-test('target_drift summary records without attention: one retry, then a slow recheck', async () => {
-  const f = fixture(action => output(action, decision('unknown', { error_class: 'target_drift' })))
-  await f.transfer.tick()
-  const first = f.transfer.snapshot()
-  assert.equal(first.attention, null); assert.equal(first.state, 'retry_hint')
-  assert.equal(first.decision.error_class, 'target_drift')
-  f.time(29999); await f.transfer.tick()
-  assert.equal(f.calls.length, 1)
-  f.time(30000); await f.transfer.tick()
-  const parked = f.transfer.snapshot()
-  assert.equal(parked.attention, null); assert.equal(parked.state, 'blocked')
-  assert.equal(parked.decision.error_class, 'target_drift')
-  assert.equal(f.calls.length, 2)
-  f.time(60000); await f.transfer.tick()
-  assert.equal(f.transfer.snapshot().attention, null); assert.equal(f.calls.length, 3)
-})
-
-test('target_drift advance refusal keeps the endpoint running while due summaries stop driving it', async () => {
+test('a target-drift refusal is observable and the next decision begins with summary', async () => {
   const f = fixture(action => action === 'lifecycle-summary' ? output(action, decision('due')) : output(action, decision('blocked', { error_class: 'target_drift' }), 1))
   await f.transfer.tick()
-  const snapshot = f.transfer.snapshot()
-  assert.equal(snapshot.attention, null); assert.equal(snapshot.state, 'retry_hint')
-  assert.equal(snapshot.decision.error_class, 'target_drift')
-  assert.deepEqual(f.calls, ['lifecycle-summary', 'advance-results'])
-})
-
-test('credential-class refusals still fail closed (contrast to target_drift)', async () => {
-  const f = fixture(action => output(action, decision('unknown', { error_class: 'authentication' })))
-  await f.transfer.tick()
-  assert.equal(f.transfer.snapshot().attention, 'transfer_authentication')
-  assert.equal(f.transfer.snapshot().state, 'needs_attention')
-})
-
-test('restricted target_drift failure retries once then rechecks without attention', async () => {
-  const f = fixture(() => snapshotOutput(snapshotStep({ error_class: 'target_drift' }), 1))
-  await f.transfer.tick({ snapshotsOnly: true })
-  assert.equal(f.transfer.snapshot().attention, null); assert.equal(f.transfer.snapshot().state, 'retry_hint')
-  f.time(30000); await f.transfer.tick({ snapshotsOnly: true })
-  assert.equal(f.transfer.snapshot().attention, null); assert.equal(f.transfer.snapshot().state, 'blocked')
-  assert.deepEqual(f.calls, ['advance-snapshots', 'advance-snapshots'])
-})
-for (const failure of [() => ({ status: 2, stdout: '' }), () => ({ status: 0, stdout: '{' }), () => ({ status: null, timedOut: true }), () => snapshotOutput(snapshotStep({ registered: true }))]) test('invalid/legacy restricted result suspends without trying a general action', async () => {
-  const f = fixture(failure)
-  await f.transfer.tick({ snapshotsOnly: true }); f.time(30000); await f.transfer.tick()
-  assert.ok(f.transfer.snapshot().attention); assert.deepEqual(f.calls, ['advance-snapshots'])
-})
-for (const success of [true, false]) test(`stop classifies an issued snapshot result (${success}) before draining`, async () => {
-  let finish, entered
-  const ready = new Promise(resolve => { entered = resolve })
-  const f = fixture(() => new Promise(resolve => { finish = () => resolve(success ? snapshotOutput(snapshotStep()) : snapshotOutput(snapshotStep({ error_class: 'permission' }), 1)); entered() }))
-  const tick = f.transfer.tick({ snapshotsOnly: true }); await ready
-  const stop = f.transfer.stop(); finish(); await Promise.all([tick, stop])
-  assert.equal(f.transfer.snapshot().attention, success ? null : 'transfer_permission')
-  assert.deepEqual(f.calls, ['advance-snapshots'])
-})
-
-test('closed scope cannot shorten a known producer capacity deadline or fall back to general advancement', async () => {
-  const wait = decision('waiting', { error_class: 'capacity', next_due_at: '2026-10-22T18:00:05.000000001Z' })
-  const f = fixture(action => action === 'advance-snapshots' ? snapshotOutput() : output(action, action === 'lifecycle-summary' ? decision('due') : wait))
-  await f.transfer.tick()
-  f.time(5000); f.transfer.hint('network'); await f.transfer.tick({ snapshotsOnly: true })
-  assert.deepEqual(f.calls, ['lifecycle-summary', 'advance-results'])
-  f.time(5001); await f.transfer.tick({ snapshotsOnly: true })
-  assert.deepEqual(f.calls, ['lifecycle-summary', 'advance-results', 'advance-snapshots'])
+  assert.equal(f.transfer.snapshot().state, 'blocked')
+  assert.equal(f.transfer.snapshot().decision.error_class, 'target_drift')
+  f.time(30000); await f.transfer.tick()
+  assert.deepEqual(f.calls, ['lifecycle-summary', 'advance-results', 'lifecycle-summary', 'advance-results'])
 })

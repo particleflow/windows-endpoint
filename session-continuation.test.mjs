@@ -5,7 +5,6 @@ import path from 'node:path'
 import { captureSessionContinuation, verifySessionContinuation } from './session-continuation.mjs'
 import { inspectInstalled } from './installed.mjs'
 import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
-import { NativeDriver } from './lifecycle.mjs'
 
 async function ordinaryFixture(t) {
   const f = await nativeInstalledFixture(t)
@@ -23,7 +22,7 @@ test('clean-stop checkpoint follows official program mapping while retaining ori
   const session = path.join(f.config.sourceRoot, '.memoh-computer/sessions/synthetic/session.jsonl')
   await f.write(references, 'SYNTHETIC UNRESOLVED ORIGINAL TASK REFERENCE')
   await f.write(session, 'SYNTHETIC PI HISTORY; NEVER REPLAY')
-  await assert.rejects(inspectInstalled(f.config, f.run), { code: 'existing_herdr_session_requires_handoff' })
+  assert.equal((await inspectInstalled(f.config, f.run)).history.workspaceCount, 1)
   f.p.herdr = path.join(f.base, 'official-next/herdr.exe')
   await f.write(f.p.herdr, 'INERT NEXT OFFICIAL EXECUTABLE')
   f.config.programs.herdr = f.p.herdr
@@ -65,20 +64,3 @@ test('Agent references, resume commands, launch commands and unfamiliar formats 
   assert.equal((await captureSessionContinuation(f.config)).ordinary, false)
 })
 
-test('only a confirmed owned stop captures the snapshot; later retries cannot authorize replaced history', async t => {
-  const f = await ordinaryFixture(t), driver = new NativeDriver(f.config)
-  const owned = { exited: false, done: Promise.resolve() }
-  driver.children.set('herdr', owned)
-  let stops = 0
-  driver.ownedHostRequest = async action => { assert.equal(action, 'server.stop'); stops++; owned.exited = true }
-  await driver.stop('herdr')
-  const checkpoint = await driver.captureContinuation()
-  assert.equal(checkpoint.ordinary, true); assert.equal(stops, 1)
-  f.snapshot.workspaces[0].id = 'external-change-after-stop'; await f.saveSnapshot()
-  await driver.stop('herdr')
-  assert.deepEqual(await driver.captureContinuation(), checkpoint)
-  await assert.rejects(verifySessionContinuation(f.config, checkpoint), { code: 'session_continuation_changed' })
-  driver.children.set('herdr', { exited: true, done: Promise.resolve() })
-  await driver.stop('herdr')
-  assert.equal(await driver.captureContinuation(), null); assert.equal(stops, 1)
-})

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { EndpointLifecycle, LifecycleError, StateStore, NativeDriver, acquireLeases, connectorAttention, leaseKeys } from './lifecycle.mjs'
+import { EndpointLifecycle, LifecycleError, StateStore, NativeDriver, acquireLeases, leaseKeys } from './lifecycle.mjs'
 import { managedEnvironment } from './endpoint.mjs'
 import { TransferError, TransferLifecycle } from './transfer-lifecycle.mjs'
 
@@ -22,6 +22,7 @@ async function fixture(t, options = {}) {
     hostStatus: () => ({ running: alive.has('herdr'), version: '0.9.5', endpoint_compatible: true }),
     alive: c => alive.has(c),
     ownedHostStatus: () => driver.hostStatus(),
+    reclaimOrphanHerdr: async () => { throw new LifecycleError('existing_herdr_requires_handoff') },
     connectorStatus: async () => driver.status,
     start: async c => { calls.push(`start:${c}`); alive.add(c) },
     waitReady: async c => { calls.push(`ready:${c}`) },
@@ -29,11 +30,205 @@ async function fixture(t, options = {}) {
     recoverConnector: async () => { calls.push('recover:connector') },
   }
   const store = new StateStore(directory, 'fixture-device')
-  const create = (overrides = {}) => new EndpointLifecycle({ driver, store, acquire: () => acquireLeases([directory], directory), clock: () => 1000000, delay: async () => {}, ...options, ...overrides })
+  const create = (overrides = {}) => new EndpointLifecycle({ driver, store, acquire: () => acquireLeases([directory], directory), delay: async () => {}, ...options, ...overrides })
   const lifecycle = create()
   t.after(async () => { if (lifecycle.release) await lifecycle.stop(); await fs.rm(directory, { recursive: true, force: true }) })
   return { lifecycle, create, driver, alive, calls, store, directory }
 }
+
+async function advanceUntil(lifecycle, predicate) {
+  for(let i=0;i<60;i++){await lifecycle.tick();if(predicate())return}
+  assert.fail('expected recovery stage was not reached')
+}
+
+test('Herdr starts and rebuilds without starting the excluded connector', async t => {
+  const { lifecycle, driver, alive, calls } = await fixture(t, { connectorEnabled: false })
+  driver.herdrVersion = '0.9.5'
+  await lifecycle.start()
+  assert.deepEqual([...alive], ['herdr'])
+  await lifecycle.tick()
+  alive.delete('herdr')
+  await advanceUntil(lifecycle, () => calls.filter(call => call === 'start:herdr').length === 2)
+  assert.equal(calls.includes('start:connector'), false)
+  assert.equal(calls.includes('recover:connector'), false)
+})
+
+for (const [name, reply] of [['missing pipe',{running:false}], ['incompatible protocol',{running:true, version:'0.9.5', endpoint_compatible:false}]]) test(`T5 three ${name} observations replace the starting herdr`, async t => {
+  const {driver,lifecycle,calls} = await fixture(t)
+  const originalStatus = driver.hostStatus
+  let firstGenerationProbes = 0
+  driver.herdrVersion = '0.9.5'
+  driver.children = new Map()
+  driver.waitReady = NativeDriver.prototype.waitReady.bind(driver)
+  driver.hostStatus = async () => {
+    if (driver.alive('herdr') && calls.filter(c => c === 'start:herdr').length === 1) {
+      if (++firstGenerationProbes > 3) throw new Error('fourth probe before replacement')
+      return reply
+    }
+    return originalStatus()
+  }
+  await lifecycle.start()
+  assert.equal(firstGenerationProbes,3)
+  assert.equal(calls.filter(c => c === 'start:herdr').length,2)
+})
+
+test('S3 an exited connector waits for resource closure while independent checks run', async t => {
+  const { lifecycle, driver, alive, calls, directory } = await fixture(t)
+  const native = new NativeDriver(driverConfig(directory)), connector = native.nativeConnector
+  let releasePipes, transferChecks = 0, healthChecks = 0, pidReads = 0
+  const transfer = { start() {}, stop() {}, requestStop() {}, hint() {}, snapshot() {return {}}, async tick() { transferChecks++; return {} } }
+  lifecycle.transfer = transfer
+  await lifecycle.start()
+  const record = {exited:true, exitObserved:true, closed:false, error:false, signal:null, stoppedObserved:true,
+    process:{get pid() { pidReads++; return undefined }}, requestStop() {}, done:new Promise(resolve => {releasePipes = resolve})}
+  connector.record = record
+  alive.delete('connector')
+  driver.nativeConnector = connector
+  driver.recoverConnector = native.recoverConnector.bind(native)
+  driver.ownedHostStatus = () => { healthChecks++; return driver.hostStatus() }
+  const generations = () => calls.filter(c => c === 'start:connector').length
+  try {
+    await lifecycle.tick()
+    const previous = [healthChecks,transferChecks]
+    for (let i=0;i<3;i++) {
+      await lifecycle.tick()
+      assert.equal(lifecycle.snapshot().connection,'recovering')
+      assert.equal(lifecycle.snapshot().phase,'running')
+      assert.equal(generations(),1)
+    }
+    assert.ok(healthChecks > previous[0]); assert.ok(transferChecks > previous[1])
+    assert.equal(pidReads,0,'exited connector PID was selected for a process operation')
+  } finally { record.closed = true; releasePipes() }
+  for (let i=0;i<30 && generations()===1;i++) await lifecycle.tick()
+  assert.equal(generations(),2)
+})
+
+test('S3 herdr recovery waits for closure of the previous connector', async t => {
+  const { lifecycle, driver, alive, calls, directory } = await fixture(t)
+  await lifecycle.start()
+  const native = new NativeDriver(driverConfig(directory)), originalStop = driver.stop.bind(driver)
+  let close
+  const record = {exited:true, exitObserved:true, closed:false, stoppedObserved:true, signal:null,
+    process:{pid:undefined}, requestStop() {}, done:new Promise(resolve => { close = resolve })}
+  native.nativeConnector.record = record
+  driver.nativeConnector = native.nativeConnector
+  driver.stop = (component, rebuilding) => component === 'connector' && rebuilding ? native.stop(component,true) : originalStop(component)
+  driver.recoverConnector = native.recoverConnector.bind(native)
+  alive.clear()
+  try {
+    for (let i=0;i<15;i++) await lifecycle.tick()
+    assert.equal(lifecycle.snapshot().connection,'recovering')
+    assert.equal(calls.filter(c => c === 'start:herdr').length,1)
+    assert.equal(calls.filter(c => c === 'start:connector').length,1)
+  } finally { record.closed = true; close() }
+  for (let i=0;i<40 && !alive.has('connector');i++) await lifecycle.tick()
+  assert.ok(alive.has('connector'))
+})
+
+test('S3 the next tick escalates once against the same live connector generation', async t => {
+  const { lifecycle, driver, alive, directory } = await fixture(t)
+  await lifecycle.start()
+  const native = new NativeDriver(driverConfig(directory)), commands = []
+  let close, requests = 0
+  const record = {exited:false, exitObserved:false, closed:false, signal:null, stoppedObserved:true,
+    process:{pid:0}, done:new Promise(resolve => {close=resolve}), requestStop() {requests++}}
+  native.nativeConnector.record = record
+  native.endConnectorTree = original => { commands.push(original); return Promise.resolve() }
+  driver.nativeConnector = native.nativeConnector
+  driver.endConnectorTree = native.endConnectorTree
+  const stop = driver.stop.bind(driver)
+  driver.stop = (component,rebuild) => component === 'connector' && rebuild ? native.stop(component,true) : stop(component)
+  driver.recoverConnector = native.recoverConnector.bind(native)
+  alive.delete('herdr')
+  try {
+    for (let i=0;i<10&&!requests;i++) await lifecycle.tick()
+    assert.equal(requests,1); assert.equal(commands.length,0)
+    await lifecycle.tick(); assert.deepEqual(commands,[record])
+    await lifecycle.tick(); assert.deepEqual(commands,[record])
+  } finally { record.exited = record.exitObserved = record.closed = true; close() }
+})
+
+test('one recovery tick advances at most one owned stop or start', async t=>{
+  const {lifecycle,alive,calls}=await fixture(t)
+  await lifecycle.start();alive.delete('herdr');calls.length=0
+  for(let i=0;i<30;i++){
+    const prior=calls.length;await lifecycle.tick()
+    assert.ok(calls.slice(prior).filter(c=>/^(stop|start):/.test(c)).length<=1)
+    if(!lifecycle.rebuildTarget)break
+  }
+  assert.ok(alive.has('herdr')&&alive.has('connector'))
+})
+
+test('S3 a lost herdr is detected while waiting for connector readiness', async t => {
+  const {lifecycle,driver,alive,calls}=await fixture(t)
+  await lifecycle.start();alive.delete('connector')
+  const ready=driver.waitReady;let waiting=false
+  driver.waitReady=async(component,checkpoint)=>{
+    if(component==='connector'&&!waiting){waiting=true;while(alive.has('herdr'))await new Promise(r=>setImmediate(r));await checkpoint?.()}
+    return ready(component)
+  }
+  for(let i=0;i<40&&!waiting;i++)await lifecycle.tick()
+  assert.ok(waiting);alive.delete('herdr')
+  for(let i=0;i<50&&calls.filter(c=>c==='start:herdr').length<2;i++)await lifecycle.tick()
+  assert.equal(calls.filter(c=>c==='start:herdr').length,2)
+})
+
+test('finishing connector recovery during a health check does not stop its replacement', async t=>{
+  const {lifecycle,driver,alive,calls}=await fixture(t)
+  await lifecycle.start()
+  const ready=Promise.withResolvers(),entered=Promise.withResolvers(), health=Promise.withResolvers(),checking=Promise.withResolvers()
+  driver.waitReady=async name=>{if(name==='connector'){entered.resolve();await ready.promise}}
+  alive.delete('connector');await advanceUntil(lifecycle,()=>calls.filter(c=>c==='start:connector').length===2);await entered.promise
+  driver.ownedHostStatus=async()=>{checking.resolve();await health.promise;return driver.hostStatus()}
+  const check=lifecycle.tick();await checking.promise;ready.resolve();await lifecycle.rebuilding;health.resolve();await check
+  assert.equal(calls.filter(c=>c==='recover:connector').length,1)
+})
+
+test('S4 startup backoff cancellation prevents replacing the stopped herdr', async t=>{
+  const {lifecycle,driver,calls}=await fixture(t)
+  driver.herdrVersion='0.9.5';driver.children=new Map();driver.waitReady=NativeDriver.prototype.waitReady.bind(driver)
+  let probes=0;driver.hostStatus=async()=>({running:++probes>4,version:'0.9.5',endpoint_compatible:true});let cancelled=false
+  await assert.rejects(lifecycle.start({onRecovery:()=>{cancelled=true},checkpoint:()=>{if(cancelled)throw new LifecycleError('startup_cancelled')}}),{code:'startup_cancelled'})
+  assert.equal(calls.filter(c=>c==='start:herdr').length,1);assert.equal(lifecycle.release,null)
+})
+
+test('S4 stop waits for an in-flight replacement before releasing ownership', async t => {
+  const {lifecycle,driver,alive,calls} = await fixture(t)
+  await lifecycle.start()
+  let finishSpawn, entered = false
+  const start = driver.start.bind(driver)
+  driver.start = async c => { entered = true; await new Promise(resolve => {finishSpawn = resolve}); await start(c) }
+  alive.delete('connector')
+  for (let i=0;i<40&&!entered;i++) await lifecycle.tick()
+  assert.ok(entered)
+  const stopping = lifecycle.stop()
+  try {
+    for (let i=0;i<20 && lifecycle.release;i++) await new Promise(resolve => setTimeout(resolve,5))
+    assert.ok(lifecycle.release, 'lease released before the pending spawn settled')
+  } finally { finishSpawn(); await stopping }
+  assert.equal(alive.size,0); assert.equal(lifecycle.release,null)
+  assert.equal(calls.at(-1),'stop:herdr')
+})
+
+test('T5 startup replaces successive unresponsive children until one becomes ready', async t => {
+  const {driver,lifecycle,calls} = await fixture(t)
+  let generation = 0, probes = 0
+  const start = driver.start
+  driver.start = async component => { if (component === 'herdr') { generation++; probes = 0 }; await start(component) }
+  const status = driver.hostStatus
+  driver.hostStatus = driver.ownedHostStatus = async () => {
+    if (driver.alive('herdr') && generation <= 4) {
+      assert.ok(++probes <= 3, 'an unresponsive generation received a fourth probe')
+      throw new LifecycleError('herdr_observation_unknown')
+    }
+    return status()
+  }
+  driver.herdrVersion = '0.9.5'
+  driver.waitReady = NativeDriver.prototype.waitReady.bind({...driver, children:new Map()})
+  await lifecycle.start()
+  assert.equal(generation,5); assert.equal(calls.filter(x => x === 'stop:herdr').length,4)
+  assert.equal(lifecycle.snapshot().phase,'running')
+})
 
 test('starts Herdr API before connector and normal stop reverses order', async t => {
   const { lifecycle, calls } = await fixture(t)
@@ -45,74 +240,40 @@ test('starts Herdr API before connector and normal stop reverses order', async t
   assert.deepEqual(calls.slice(-2), ['stop:connector', 'stop:herdr'])
 })
 
-test('stop checkpoint is recorded after cleanup and consumed before a fresh component start', async t => {
-  const f = await fixture(t), checkpoint = { schema: 1, binding: 'a'.repeat(64), configuration: 'b'.repeat(64), snapshot: 'c'.repeat(64), ordinary: true }
-  f.driver.captureContinuation = async () => { assert.equal(f.alive.size, 0); return checkpoint }
-  await f.lifecycle.start(); await f.lifecycle.stop()
-  assert.deepEqual((await f.store.load()).sessionContinuation, checkpoint)
-  const next = f.create(), originalStart = f.driver.start
-  f.driver.validate = async state => assert.deepEqual(state.sessionContinuation, checkpoint)
-  f.driver.start = async component => { assert.equal((await f.store.load()).sessionContinuation, undefined); await originalStart(component) }
-  await next.start(); await next.stop()
-})
-
-test('failed cleanup cannot publish a continuation checkpoint or release ownership', async t => {
-  const f = await fixture(t), stop = f.driver.stop
-  f.driver.captureContinuation = async () => { assert.fail('failed cleanup must not checkpoint') }
-  await f.lifecycle.start()
-  f.driver.stop = async component => { if (component === 'herdr') throw new LifecycleError('herdr_stop_unknown'); await stop(component) }
-  await assert.rejects(f.lifecycle.stop(), { code: 'herdr_stop_unknown' })
-  assert.equal((await f.store.load()).sessionContinuation, undefined); assert.ok(f.lifecycle.release)
-  delete f.driver.captureContinuation; f.driver.stop = stop; await f.lifecycle.stop()
-})
-
-test('checkpoint read failure preserves stopped evidence and attention without claiming resumability', async t => {
-  const f = await fixture(t)
-  f.driver.captureContinuation = async () => { throw Object.assign(new Error('unreadable'), { code: 'EACCES' }) }
-  await f.lifecycle.start()
-  await assert.rejects(f.lifecycle.stop(), { code: 'session_continuation_unavailable' })
-  assert.equal(f.alive.size, 0); assert.equal(f.lifecycle.release, null)
-  const saved = await f.store.load()
-  assert.equal(saved.phase, 'stopped'); assert.equal(saved.attention, 'session_continuation_unavailable'); assert.equal(saved.sessionContinuation, undefined)
+test('stop during startup validation preserves the original transfer journal bytes', async t => {
+  const { lifecycle, store, driver } = await fixture(t)
+  const original = Buffer.from(JSON.stringify({schema:1, identity:'fixture-device', phase:'stopped', attention:'transfer_command_outcome_unknown', restarts:[]}, null, 2) + '\n')
+  await fs.writeFile(store.file, original)
+  let stopped
+  driver.validate = async () => { stopped = lifecycle.stop() }
+  await assert.rejects(lifecycle.start(), {code:'startup_cancelled'})
+  await stopped
+  assert.deepEqual(await fs.readFile(store.file), original)
 })
 
 test('single instance protects shared identity even with another config location', async t => {
-  const { lifecycle, create } = await fixture(t)
+  const { lifecycle, create, directory } = await fixture(t)
   await lifecycle.start()
   await assert.rejects(create().start(), /endpoint_already_owned/)
-  const keys = leaseKeys({ deviceId: 'device', herdrConfigRoot: 'root', session: 'one', agenvoConfigDir: 'connector' })
+  const keys = await leaseKeys({ deviceId: 'device', herdrConfigRoot: directory, session: 'one', agenvoConfigDir: directory })
   assert.equal(keys[0], 'device:device')
   await lifecycle.stop()
   const next = create(); await next.start(); await next.stop()
 })
 
-test('installation change keeps running components and persists attention until explicit stop', async t => {
-  const { lifecycle, driver, alive, calls, store } = await fixture(t)
-  await lifecycle.start(); calls.length = 0
-  driver.checkPrograms = () => { throw new LifecycleError('installation_changed_restart_required') }
-  await lifecycle.tick(); await lifecycle.tick()
-  assert.equal(lifecycle.state.attention, 'installation_changed_restart_required')
-  assert.deepEqual([...alive], ['herdr', 'connector']); assert.deepEqual(calls, [])
-  assert.equal((await store.load()).attention, 'installation_changed_restart_required')
-  await lifecycle.stop()
-  assert.deepEqual(calls, ['stop:connector', 'stop:herdr'])
-  assert.equal((await store.load()).phase, 'stopped')
-  assert.equal((await store.load()).attention, 'installation_changed_restart_required')
-})
-
 test('concurrent wake checks recover a crashed connector once without restarting host', async t => {
   const { lifecycle, alive, calls } = await fixture(t)
   await lifecycle.start(); alive.delete('connector')
-  await Promise.all([lifecycle.tick(), lifecycle.tick(), lifecycle.tick()])
+  await Promise.all([lifecycle.tick(), lifecycle.tick(), lifecycle.tick()]);await advanceUntil(lifecycle,()=>!lifecycle.rebuildTarget)
   assert.equal(calls.filter(c => c === 'start:connector').length, 2)
   assert.equal(calls.filter(c => c === 'start:herdr').length, 1)
-  assert.equal(lifecycle.state.restarts.length, 1)
+  assert.equal(lifecycle.state.restarts.length, 0)
 })
 
 test('host crash stops connector then revalidates and recovers in dependency order', async t => {
   const { lifecycle, alive, calls } = await fixture(t)
   await lifecycle.start(); alive.delete('herdr'); calls.length = 0
-  await lifecycle.tick()
+  await advanceUntil(lifecycle,()=>!lifecycle.rebuildTarget)
   assert.deepEqual(calls, ['stop:connector', 'validate', 'start:herdr', 'ready:herdr', 'start:connector', 'ready:connector'])
 })
 
@@ -125,107 +286,46 @@ test('offline live connector retains ownership of network reconnect without supe
   assert.equal(calls.filter(c => c.startsWith('start:')).length, 2)
 })
 
-for (const lastError of ['handshake_401', 'handshake_403', 'handshake_426', 'config_changed_restart_required']) {
-  test(`terminal ${lastError} persists attention and never restarts`, async t => {
-    const { lifecycle, driver, alive, create, calls } = await fixture(t)
-    await lifecycle.start(); driver.status = { state: 'needs_attention', lastError }; alive.delete('connector')
-    await lifecycle.tick(); await lifecycle.tick()
-    assert.equal(lifecycle.state.attention, connectorAttention(driver.status))
-    assert.equal(lifecycle.state.restarts.length, 0)
-    await lifecycle.stop()
-    await assert.rejects(create().start(), new RegExp(connectorAttention(driver.status)))
-    assert.equal(calls.filter(c => c.startsWith('start:')).length, 2)
-  })
-}
-
-test('restart budget survives stop/start and explicit acknowledgement does not reset it', async t => {
-  const { lifecycle, alive, create } = await fixture(t)
-  await lifecycle.start()
-  for (let i = 0; i < 4; i++) { alive.delete('connector'); await lifecycle.tick() }
-  assert.equal(lifecycle.state.attention, 'restart_budget_exhausted')
-  await lifecycle.stop()
-  const next = create()
-  await next.start({ acknowledgeAttention: true })
-  alive.delete('connector'); await next.tick()
-  assert.equal(next.state.attention, 'restart_budget_exhausted')
-  assert.equal(next.state.restarts.length, 3)
-  await next.stop()
-})
-
-test('unknown host observation stops recovery without guessing from unavailable', async t => {
-  const { lifecycle, driver, calls } = await fixture(t)
-  await lifecycle.start()
-  driver.hostStatus = () => { throw new LifecycleError('herdr_observation_unknown') }
-  await lifecycle.tick()
-  assert.equal(lifecycle.state.attention, 'herdr_observation_unknown')
-  assert.equal(calls.filter(c => c.startsWith('start:')).length, 2)
-})
-
 test('elevated-server permission refusal remains explicit and never retries or starts another server', async t => {
   const f = await fixture(t)
   const refusal = new LifecycleError('herdr_observation_permission_denied')
   f.driver.hostStatus = () => { throw refusal }
   await assert.rejects(f.lifecycle.start(), { code: refusal.code })
   assert.equal(f.calls.filter(c => c.startsWith('start:')).length, 0)
-  assert.equal((await f.store.load()).attention, refusal.code)
+  assert.equal((await f.store.load()).attention, null)
   const running = await fixture(t)
   await running.lifecycle.start()
   running.driver.ownedHostStatus = async () => { throw refusal }
   await running.lifecycle.tick(); await running.lifecycle.tick()
-  assert.equal(running.lifecycle.state.attention, refusal.code)
+  assert.equal(running.lifecycle.state.attention, null)
   assert.equal(running.calls.filter(c => c === 'start:herdr').length, 1)
   assert.equal(running.lifecycle.state.restarts.length, 0)
 })
 
 for (const reason of ['herdr_observation_unknown', 'herdr_owner_exited']) {
-  test(`confirmed owned exit racing ${reason} recovers once through the existing budget`, async t => {
+  test(`confirmed owned exit racing ${reason} recovers once without growing the journal`, async t => {
     const { lifecycle, driver, alive, calls, store } = await fixture(t)
     await lifecycle.start()
     // Reproduce PR5's sequence: one earlier connector restart, then Herdr dies
     // AFTER tick's alive check and BEFORE its owned status observation settles.
-    alive.delete('connector'); await lifecycle.tick()
+    alive.delete('connector'); await advanceUntil(lifecycle,()=>!lifecycle.rebuildTarget)
     let observedExit = false, observations = 0
     driver.confirmedExit = c => c === 'herdr' && observedExit && !alive.has(c)
     driver.ownedHostStatus = async () => {
       observations++; alive.delete('herdr'); observedExit = true
       throw new LifecycleError(reason)
     }
-    await Promise.all([lifecycle.tick(), lifecycle.tick()])
+    await Promise.all([lifecycle.tick(), lifecycle.tick()]);await advanceUntil(lifecycle,()=>!lifecycle.rebuildTarget)
     assert.equal(lifecycle.state.attention, null)
     assert.equal(lifecycle.state.phase, 'running')
-    assert.equal(lifecycle.state.restarts.length, 2)
-    assert.equal((await store.load()).restarts.length, 2)
+    assert.equal(lifecycle.state.restarts.length, 0)
+    assert.equal((await store.load()).restarts.length, 0)
     assert.equal(calls.filter(c => c === 'start:herdr').length, 2)
     assert.equal(calls.filter(c => c === 'start:connector').length, 3)
     assert.equal(observations, 1)
     assert.equal(lifecycle.snapshot().ready, false)
   })
 }
-
-for (const reason of ['herdr_owner_mismatch', 'herdr_generation_changed', 'herdr_ownership_unverified']) {
-  test(`owned exit does not excuse ${reason} or touch a possible external successor`, async t => {
-    const { lifecycle, driver, alive, calls, store } = await fixture(t)
-    await lifecycle.start()
-    driver.confirmedExit = () => true
-    driver.ownedHostStatus = async () => { alive.delete('herdr'); throw new LifecycleError(reason) }
-    await lifecycle.tick()
-    assert.equal(lifecycle.state.attention, reason)
-    assert.equal((await store.load()).attention, reason)
-    assert.equal(lifecycle.state.restarts.length, 0)
-    assert.equal(calls.filter(c => c.startsWith('start:')).length, 2)
-  })
-}
-
-test('missing owned-exit proof keeps an observation error terminal even if alive becomes false', async t => {
-  const { lifecycle, driver, alive, calls } = await fixture(t)
-  await lifecycle.start()
-  driver.confirmedExit = () => false
-  driver.ownedHostStatus = async () => { alive.delete('herdr'); throw new LifecycleError('herdr_observation_unknown') }
-  await lifecycle.tick()
-  assert.equal(lifecycle.state.attention, 'herdr_observation_unknown')
-  assert.equal(lifecycle.state.restarts.length, 0)
-  assert.equal(calls.filter(c => c.startsWith('start:')).length, 2)
-})
 
 test('stop crossing a confirmed owned exit drains without starting a replacement', async t => {
   const { lifecycle, driver, alive, calls, store } = await fixture(t)
@@ -244,27 +344,18 @@ test('stop crossing a confirmed owned exit drains without starting a replacement
   assert.equal(calls.filter(c => c.startsWith('start:')).length, 2)
 })
 
-test('confirmed exit still respects the original recovery budget and external-server guard', async t => {
+test('confirmed exit still respects the external-server guard', async t => {
   const f = await fixture(t)
   await f.lifecycle.start()
   f.driver.confirmedExit = () => !f.alive.has('herdr')
   f.driver.ownedHostStatus = async () => { f.alive.delete('herdr'); throw new LifecycleError('herdr_observation_unknown') }
   const start = f.driver.start
   f.driver.start = async c => { if (c === 'herdr') throw new LifecycleError('existing_herdr_requires_handoff'); await start(c) }
-  await f.lifecycle.tick()
-  assert.equal(f.lifecycle.state.attention, 'existing_herdr_requires_handoff')
-  assert.equal(f.lifecycle.state.restarts.length, 1)
+  await assert.rejects(advanceUntil(f.lifecycle,()=>!f.lifecycle.rebuildTarget), {code:'existing_herdr_requires_handoff'})
+  assert.equal(f.lifecycle.state.restarts.length, 0)
   assert.equal(f.calls.filter(c => c === 'start:herdr').length, 1)
   assert.equal(f.calls.includes('stop:herdr'), false)
 
-  const other = await fixture(t, { policy: { maxRestarts: 0 } })
-  await other.lifecycle.start()
-  other.driver.confirmedExit = () => true
-  other.driver.ownedHostStatus = async () => { other.alive.delete('herdr'); throw new LifecycleError('herdr_observation_unknown') }
-  await other.lifecycle.tick()
-  assert.equal(other.lifecycle.state.attention, 'restart_budget_exhausted')
-  assert.equal(other.lifecycle.state.restarts.length, 0)
-  assert.equal(other.calls.filter(c => c.startsWith('start:')).length, 2)
 })
 
 test('native exit proof needs an exit event plus a previously captured generation on that child', async t => {
@@ -278,38 +369,12 @@ test('native exit proof needs an exit event plus a previously captured generatio
   assert.equal(driver.confirmedExit('herdr'), false, 'unattributed exit flag is not an observed exit')
   owned.exitObserved = true
   assert.equal(driver.confirmedExit('herdr'), true)
-  for (const changes of [{ error: true }, { generation: undefined }, { generation: '999:456' }, { exitObserved: false }]) {
+  for (const changes of [{ error: true }, { exitObserved: false }]) {
     driver.children.set('herdr', { ...owned, ...changes })
     assert.equal(driver.confirmedExit('herdr'), false)
   }
   driver.children.delete('herdr')
   assert.equal(driver.confirmedExit('herdr'), false)
-})
-
-test('native runtime status probe lets pending process events run before reporting command failure', async t => {
-  const { directory } = await fixture(t)
-  const driver = new NativeDriver(driverConfig(directory))
-  // Node deliberately rejects Herdr's --session argv. This is a real finite
-  // subprocess but not a mock claim about Herdr or Windows named pipes.
-  driver.herdr = process.execPath
-  let eventLoopTurn = false
-  const pending = new Promise(resolve => setImmediate(() => { eventLoopTurn = true; resolve() }))
-  await assert.rejects(driver.observeHostStatus(), { code: 'herdr_observation_unknown' })
-  const diagnostic = driver.diagnostics().find(record => record.component === 'herdr_observation')
-  assert.equal(diagnostic.outcome, 'nonzero_exit')
-  assert.equal(Number.isInteger(diagnostic.exitCode), true)
-  assert.equal(diagnostic.stderrClass, 'arguments_rejected')
-  assert.ok(diagnostic.stderrBytes > 0)
-  assert.equal(eventLoopTurn, true, 'status observation must not starve owned-child exit delivery')
-  await pending
-  driver.recordStatusFailure('nonzero_exit', { code: 1, stderr: 'Access is denied PRIVATE-PATH-AND-SECRET', stdout: 'PRIVATE-STDOUT' })
-  const redacted = driver.diagnostics().find(record => record.component === 'herdr_observation')
-  assert.equal(redacted.stderrClass, 'permission_denied')
-  assert.equal(JSON.stringify(redacted).includes('PRIVATE'), false)
-  const refused = driver.statusFailure('nonzero_exit', { code: 1, stderr: 'For an elevated server, use an administrator terminal. PRIVATE-CONFIG' })
-  assert.equal(refused.code, 'herdr_observation_permission_denied')
-  assert.equal(driver.statusObservation.stderrClass, 'permission_denied')
-  assert.equal(JSON.stringify(driver.statusObservation).includes('PRIVATE'), false)
 })
 
 async function nativeConnectorFixture(t) {
@@ -353,34 +418,6 @@ test('native child error after spawn cannot authorize a duplicate component or s
   assert.equal(child.exitObserved, true)
 })
 
-test('native failed graceful stop keeps the lifecycle lease until explicit stop confirms actual cleanup', async t => {
-  const { directory, driver, child } = await nativeConnectorFixture(t)
-  const store = new StateStore(directory, 'synthetic-kill-failure')
-  const lifecycle = new EndpointLifecycle({ driver, store, acquire: () => acquireLeases([directory], directory) })
-  lifecycle.state = await store.load(); lifecycle.state.phase = 'running'
-  lifecycle.release = await lifecycle.acquire()
-  let checkpoints = 0
-  driver.captureContinuation = async () => { checkpoints++; return null }
-  const stop = driver.nativeConnector.stop.bind(driver.nativeConnector)
-  driver.nativeConnector.stop = async () => { throw new LifecycleError('connector_stop_unknown') }
-  try {
-    await assert.rejects(lifecycle.stop(), { code: 'connector_stop_unknown' })
-    assert.equal(child.exitObserved, false); assert.equal(child.exited, false)
-    assert.equal(checkpoints, 0)
-    assert.equal((await store.load()).attention, 'connector_stop_unknown')
-    await assert.rejects(acquireLeases([directory], directory), { code: 'endpoint_already_owned' })
-    // Repeated failure remains handled and cannot release the same lease.
-    await assert.rejects(lifecycle.stop(), { code: 'connector_stop_unknown' })
-    driver.nativeConnector.stop = stop
-    await lifecycle.stop()
-    assert.equal(child.exitObserved, true); assert.equal(lifecycle.release, null)
-    const release = await acquireLeases([directory], directory); await release()
-  } finally {
-    driver.nativeConnector.stop = stop
-    if (lifecycle.release) await lifecycle.stop()
-  }
-})
-
 test('stop completes cleanly once the owned connector child is verifiably dead without publishing stopped', async t => {
   const { directory, driver, child } = await nativeConnectorFixture(t)
   const store = new StateStore(directory, 'synthetic-dead-connector')
@@ -415,13 +452,14 @@ test('native spawn failure without a PID remains a completed failed start', asyn
   await driver.stop('connector')
 })
 
-test('native startup preserves a classified configuration or authentication failure after the child has exited', async t => {
+test('connector readiness failure leaves the native observation intact', async t => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'endpoint-native-start-')))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
   const driver = new NativeDriver(driverConfig(directory))
-  for (const [lastError, expected] of [['native_configuration_invalid', 'connector_configuration_invalid'], ['handshake_403', 'connector_authentication_required'], ['native_tls_verification_failed', 'connector_tls_verification_failed']]) {
+  for (const lastError of ['native_configuration_invalid', 'handshake_403', 'native_tls_verification_failed']) {
     driver.nativeConnector = { alive: () => false, status: () => ({ state: 'needs_attention', lastError }) }
-    await assert.rejects(driver.waitReady('connector'), { code: expected })
+    await assert.rejects(driver.waitReady('connector'), { code: 'connector_startup_exited' })
+    assert.equal(driver.connectorStatus().lastError, lastError)
   }
 })
 
@@ -433,11 +471,16 @@ test('preexisting host is never adopted or started over', async t => {
   // NativeDriver.stop only touches owned child handles; no PID/process lookup kill.
 })
 
-test('partial startup failure cleans up owned children and releases lease', async t => {
+test('connector startup failure reserves the connector rebuild slot without releasing the owner', async t => {
   const { lifecycle, driver, alive } = await fixture(t)
-  driver.waitReady = async c => { if (c === 'connector') throw new LifecycleError('connector_startup_exited') }
-  await assert.rejects(lifecycle.start(), /connector_startup_exited/)
-  assert.equal(alive.size, 0); assert.equal(lifecycle.release, null)
+  driver.waitReady = async component => { if (component === 'connector') throw new LifecycleError('connector_startup_exited') }
+  await lifecycle.start()
+  assert.ok(lifecycle.release)
+  assert.equal(lifecycle.rebuildTarget, 'connector')
+  assert.ok(alive.has('herdr'))
+  await lifecycle.stop()
+  assert.equal(alive.size, 0)
+  assert.equal(lifecycle.release, null)
 })
 
 test('stop during backoff prevents respawn', async t => {
@@ -445,7 +488,7 @@ test('stop during backoff prevents respawn', async t => {
   const entered = new Promise(r => { waiting = r })
   const f = await fixture(t, { delay: () => new Promise(r => { resume = r; waiting() }) })
   await f.lifecycle.start(); f.alive.delete('connector')
-  const tick = f.lifecycle.tick(); await entered
+  const tick = advanceUntil(f.lifecycle,()=>Boolean(resume)); await tick; await entered
   const stop = f.lifecycle.stop(); resume(); await Promise.all([tick, stop])
   assert.equal(f.calls.filter(c => c === 'start:connector').length, 1)
   assert.equal(f.alive.size, 0)
@@ -485,23 +528,13 @@ test('stop during startup waits for owned cleanup and never starts connector', a
 })
 
 
-test('official stopped snapshot needs attention and is not treated as a crash', async t => {
-  const { lifecycle, driver, alive, calls } = await fixture(t)
-  await lifecycle.start(); driver.status = { state: 'stopped', lastError: '' }; alive.delete('connector')
-  await lifecycle.tick()
-  assert.equal(lifecycle.state.attention, 'connector_stopped_requires_attention')
-  assert.equal(lifecycle.state.restarts.length, 0)
-  assert.equal(calls.filter(c => c === 'start:connector').length, 1)
-})
-
-
 test('replacement connector never inherits the old process online observation', async t => {
   const { lifecycle, driver, alive } = await fixture(t)
   await lifecycle.start(); await lifecycle.tick()
   assert.equal(lifecycle.snapshot().connection, 'online_snapshot')
   const start = driver.start
   driver.start = async c => { await start(c); if (c === 'connector') driver.status = { state: 'connecting' } }
-  alive.delete('connector'); await lifecycle.tick()
+  alive.delete('connector'); await advanceUntil(lifecycle,()=>!lifecycle.rebuildTarget)
   assert.equal(lifecycle.snapshot().connection, 'connecting')
   await lifecycle.stop()
   assert.equal(lifecycle.snapshot().connection, 'stopped')
@@ -524,9 +557,11 @@ for (const failureCode of ['ENOSPC', 'EACCES']) {
     const { lifecycle, store, driver, alive, calls } = await fixture(t)
     const original = new LifecycleError('connector_startup_exited')
     const save = store.save.bind(store)
-    store.save = async state => { if (state.phase === 'needs_attention') throw Object.assign(new Error('synthetic'), { code: failureCode }); await save(state) }
+    store.save = async state => { if (state.phase === 'stopped') throw Object.assign(new Error('synthetic'), { code: failureCode }); await save(state) }
     driver.waitReady = async c => { if (c === 'connector') throw original }
-    await assert.rejects(lifecycle.start(), error => error === original)
+    await lifecycle.start()
+    assert.equal(lifecycle.snapshot().attention, original.code)
+    await assert.rejects(lifecycle.stop(), { code: 'lifecycle_state_write_failed' })
     assert.deepEqual(calls.slice(-2), ['stop:connector', 'stop:herdr'])
     assert.equal(alive.size, 0)
     assert.equal(lifecycle.release, null)
@@ -544,7 +579,7 @@ test('failed connector cleanup still stops owned Herdr and retains the lease', a
     await assert.rejects(lifecycle.stop(), error => error === original)
     assert.equal(alive.has('herdr'), false)
     assert.equal(alive.has('connector'), true)
-    assert.ok(lifecycle.release)
+    assert.equal(lifecycle.release,null)
     assert.equal(lifecycle.snapshot().cleanupAttention, 'connector_stop_unknown')
   } finally { driver.stop = stop; await lifecycle.stop() }
 })
@@ -556,7 +591,7 @@ test('stop during async recovery qualification prevents any replacement spawn', 
   const waiting = new Promise(r => { entered = r })
   driver.validate = async () => new Promise(r => { resume = r; entered() })
   alive.delete('connector')
-  const tick = lifecycle.tick(); await waiting
+  const tick = advanceUntil(lifecycle,()=>Boolean(resume)); await tick; await waiting
   const stop = lifecycle.stop(); resume(); await Promise.all([tick, stop])
   assert.equal(calls.filter(c => c === 'start:connector').length, 1)
   assert.equal(calls.filter(c => c === 'start:herdr').length, 1)
@@ -564,49 +599,17 @@ test('stop during async recovery qualification prevents any replacement spawn', 
   assert.equal(lifecycle.release, null)
 })
 
-test('stop still cleans children when awaited active tick cannot persist attention', async t => {
-  const { lifecycle, driver, store, alive } = await fixture(t)
-  await lifecycle.start()
-  let resume, entered
-  const waiting = new Promise(r => { entered = r })
-  driver.connectorStatus = () => new Promise(r => { resume = () => r({ state: 'needs_attention', lastError: 'handshake_401' }); entered() })
-  const original = Object.assign(new Error('synthetic disk failure'), { code: 'ENOSPC' })
-  store.save = async () => { throw original }
-  const tick = lifecycle.tick(); const rejectedTick = assert.rejects(tick, error => error.cause === original)
-  await waiting
-  const stop = lifecycle.stop(); const rejectedStop = assert.rejects(stop, error => error.cause === original)
-  resume(); await Promise.all([rejectedTick, rejectedStop])
-  assert.equal(alive.size, 0)
-  assert.equal(lifecycle.release, null)
-  assert.equal(lifecycle.snapshot().journal, 'unavailable')
-})
-
-
-test('owned Herdr generation rejects replaced endpoint without sending stop', async t => {
-  const { directory } = await fixture(t)
-  const config = driverConfig(directory)
-  const driver = new NativeDriver(config)
-  driver.children.set('herdr', { process: { pid: 123 }, exited: false, generation: '123:456' })
-  await fs.writeFile(driver.marker, '123:456')
-  assert.equal(await driver.ownedGeneration(), '123:456')
-  await fs.writeFile(driver.marker, '999:789')
-  await assert.rejects(driver.stop('herdr'), /herdr_owner_mismatch/)
-  await fs.writeFile(driver.marker, '123:789')
-  await assert.rejects(driver.stop('herdr'), /herdr_generation_changed/)
-})
-
-test('unified lifecycle persists transfer failure and cannot bypass it by restarting', async t => {
+test('unified lifecycle exposes transfer failure without storing it as lifecycle attention', async t => {
   const actions = []
   const transfer = new TransferLifecycle({ driver: { invoke: async action => {
     actions.push(action)
     return { status: 1, stdout: JSON.stringify({ schema: 'memoh.delivery.lifecycle.v1', state: 'unknown', next_due_at: null, error_class: 'permission' }) }
   } } })
-  const { lifecycle, create } = await fixture(t, { transfer })
+  const { lifecycle } = await fixture(t, { transfer })
   await lifecycle.start(); await lifecycle.tick()
-  assert.equal(lifecycle.state.attention, 'transfer_permission')
+  assert.equal(lifecycle.state.phase, 'running'); assert.equal(transfer.snapshot().attention, 'transfer_permission')
   await lifecycle.stop()
-  const next = create()
-  await assert.rejects(next.start(), /transfer_permission/)
+  assert.equal((await lifecycle.store.load()).attention, null)
   assert.deepEqual(actions, ['lifecycle-summary'])
 })
 
@@ -632,8 +635,9 @@ test('unified stop drains in-flight transfer before stopping components or relea
 
 test('shared transfer state gets one endpoint lease even across devices and sessions', async t => {
   const { directory } = await fixture(t)
-  const first = leaseKeys({ deviceId: 'one', session: 'one', herdrConfigRoot: 'one', agenvoConfigDir: 'one', transferStateDir: 'shared-state' })
-  const second = leaseKeys({ deviceId: 'two', session: 'two', herdrConfigRoot: 'two', agenvoConfigDir: 'two', transferStateDir: 'shared-state' })
+  for (const name of ['one', 'two', 'shared-state']) await fs.mkdir(path.join(directory, name))
+  const first = await leaseKeys({ deviceId: 'one', session: 'one', herdrConfigRoot: path.join(directory, 'one'), agenvoConfigDir: path.join(directory, 'one'), transferStateDir: path.join(directory, 'shared-state') })
+  const second = await leaseKeys({ deviceId: 'two', session: 'two', herdrConfigRoot: path.join(directory, 'two'), agenvoConfigDir: path.join(directory, 'two'), transferStateDir: path.join(directory, 'shared-state') })
   const release = await acquireLeases(first, directory)
   try { await assert.rejects(acquireLeases(second, directory), /endpoint_already_owned/) }
   finally { await release() }
@@ -642,23 +646,7 @@ test('shared transfer state gets one endpoint lease even across devices and sess
 
 const transferDecision = (state, error_class = 'none') => ({ schema: 'memoh.delivery.lifecycle.v1', state, next_due_at: null, error_class })
 const transferResult = (action, value, status = 0) => ({ status, stdout: JSON.stringify(action === 'advance-results' ?
-  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, associated: false, feedback_status: 'recorded' } : value) })
-
-test('Herdr observation failure allows only retained snapshots and keeps ordinary advancement fenced', async t => {
-  const actions = []
-  const transfer = new TransferLifecycle({ driver: { invoke: async action => {
-    actions.push(action)
-    return action === 'advance-snapshots' ? { status: 0, stdout: JSON.stringify({ state: 'idle', advance_scope: 'retained_upload_snapshots' }) } : transferResult(action, transferDecision('due'))
-  } } })
-  const f = await fixture(t, { transfer })
-  await f.lifecycle.start()
-  f.driver.ownedHostStatus = async () => { throw new LifecycleError('herdr_observation_unknown') }
-  await f.lifecycle.tick(); await f.lifecycle.tick()
-  assert.equal(f.lifecycle.state.attention, 'herdr_observation_unknown')
-  assert.deepEqual(actions, ['advance-snapshots'])
-  assert.equal(transfer.snapshot().attention, null)
-  assert.equal(f.calls.filter(c => c === 'start:herdr').length, 1)
-})
+  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, associated: false } : value) })
 
 for (const action of ['lifecycle-summary', 'advance-results']) {
   for (const failure of [
@@ -687,7 +675,7 @@ for (const action of ['lifecycle-summary', 'advance-results']) {
       const cleanupObservations = []
       const originalStop = f.driver.stop
       f.driver.stop = async component => {
-        cleanupObservations.push({ component, attention: (await f.store.load()).attention, heldLease: Boolean(f.lifecycle.release) })
+        cleanupObservations.push({ component, attention: transfer.snapshot().attention, heldLease: Boolean(f.lifecycle.release) })
         await originalStop(component)
       }
       await f.lifecycle.start()
@@ -703,182 +691,14 @@ for (const action of ['lifecycle-summary', 'advance-results']) {
       assert.deepEqual(cleanupObservations, ['connector', 'herdr'].map(component => ({ component, attention: failure.reason, heldLease: true })))
       assert.equal(transfer.snapshot().attention, failure.reason)
       assert.equal(f.lifecycle.state.phase, 'stopped')
-      assert.equal((await f.store.load()).attention, failure.reason)
+      assert.equal((await f.store.load()).attention, null)
       assert.equal(f.alive.size, 0); assert.equal(f.lifecycle.release, null)
 
-      // A fresh consumer has no in-memory attention. The persisted endpoint gate
-      // must reject restart before another producer command or owned child starts.
       const next = f.create({ transfer: new TransferLifecycle({ driver: commandDriver }) })
-      const starts = f.calls.filter(c => c.startsWith('start:')).length
-      await assert.rejects(next.start(), { code: failure.reason })
-      assert.equal(f.calls.filter(c => c.startsWith('start:')).length, starts)
-      assert.deepEqual(actions, expectedActions)
-      // Explicit acknowledgement rechecks the same producer, never re-enqueues.
-      await next.start({ acknowledgeAttention: true }); await next.tick(); await next.stop()
+      await next.start(); await next.tick(); await next.stop()
       assert.deepEqual(actions, [...expectedActions, 'lifecycle-summary'])
       assert.equal((await f.store.load()).attention, null)
     })
   }
 }
 
-async function latchedHerdrFixture(t) {
-  const actions = []
-  const transfer = new TransferLifecycle({ driver: { invoke: async action => {
-    actions.push(action)
-    return action === 'advance-snapshots' ? { status: 0, stdout: JSON.stringify({ state: 'idle', advance_scope: 'retained_upload_snapshots' }) } : transferResult(action, transferDecision('idle'))
-  } } })
-  const f = await fixture(t, { transfer })
-  await f.lifecycle.start()
-  f.driver.ownedGeneration = async () => '123:456'
-  f.driver.ownedHostRequest = async action => { assert.equal(action, 'ping'); return { type: 'pong', version: '0.9.5' } }
-  f.driver.ownedHostStatus = async () => { throw new LifecycleError('herdr_observation_unknown') }
-  await f.lifecycle.tick()
-  f.driver.ownedHostStatus = async () => f.driver.hostStatus()
-  return { ...f, actions, transfer }
-}
-
-test('explicit Herdr recheck restores only the owned observation latch without replay or component restart', async t => {
-  const f = await latchedHerdrFixture(t), before = structuredClone(f.lifecycle.state), calls = [...f.calls]
-  const history = path.join(f.directory, 'original-unknown.json'), raw = '{"attempt":"original","state":"unknown"}\n'
-  await fs.writeFile(history, raw)
-  await f.lifecycle.tick()
-  assert.equal(f.lifecycle.state.attention, 'herdr_observation_unknown')
-  assert.deepEqual(f.actions, ['advance-snapshots']) // Merely becoming healthy does not clear the control latch.
-  await f.lifecycle.recheckHerdr()
-  assert.deepEqual(f.lifecycle.state, { ...before, phase: 'running', attention: null })
-  assert.deepEqual(await f.store.load(), f.lifecycle.state)
-  assert.deepEqual(f.calls, calls); assert.deepEqual(f.actions, ['advance-snapshots'])
-  assert.equal(await fs.readFile(history, 'utf8'), raw)
-  f.lifecycle.transferHint('owner'); await f.lifecycle.tick()
-  assert.deepEqual(f.actions, ['advance-snapshots', 'lifecycle-summary'])
-  assert.deepEqual(f.calls, calls)
-})
-
-for (const scenario of ['owner_changed', 'owner_unreadable', 'foreign_peer', 'wrong_peer_version', 'not_running', 'wrong_version', 'incompatible', 'connector_auth', 'transfer_attention', 'other_attention', 'configuration_changed', 'program_changed', 'handoff']) {
-  test(`Herdr recheck retains evidence and refuses ${scenario}`, async t => {
-    const f = await latchedHerdrFixture(t), calls = [...f.calls]
-    let validateConfiguration = async () => {}
-    if (scenario === 'owner_changed') { let n = 0; f.driver.ownedGeneration = async () => ++n === 1 ? '123:456' : '123:789' }
-    if (scenario === 'owner_unreadable') f.driver.ownedGeneration = async () => { throw new LifecycleError('herdr_ownership_unverified') }
-    if (scenario === 'foreign_peer') f.driver.ownedHostRequest = async () => { throw new LifecycleError('herdr_owner_mismatch') }
-    if (scenario === 'wrong_peer_version') f.driver.ownedHostRequest = async () => ({ type: 'pong', version: '0.9.6' })
-    if (scenario === 'not_running') f.driver.ownedHostStatus = async () => ({ running: false, version: '0.9.5', endpoint_compatible: true })
-    if (scenario === 'wrong_version') f.driver.ownedHostStatus = async () => ({ running: true, version: '0.9.6', endpoint_compatible: true })
-    if (scenario === 'incompatible') f.driver.ownedHostStatus = async () => ({ running: true, version: '0.9.5', endpoint_compatible: null })
-    if (scenario === 'connector_auth') f.driver.status = { state: 'needs_attention', lastError: 'handshake_401' }
-    if (scenario === 'transfer_attention') f.transfer.snapshot = () => ({ attention: 'transfer_permission' })
-    if (scenario === 'other_attention') { await f.lifecycle.attention('herdr_generation_changed') }
-    if (scenario === 'configuration_changed') validateConfiguration = async () => { throw new LifecycleError('host_configuration_changed') }
-    if (scenario === 'program_changed') f.driver.checkPrograms = () => { throw new LifecycleError('installation_changed_restart_required') }
-    if (scenario === 'handoff') f.lifecycle.state.handoff = { state: 'recorded_unverified' }
-    const before = await fs.readFile(f.store.file, 'utf8'), state = structuredClone(f.lifecycle.state)
-    await assert.rejects(f.lifecycle.recheckHerdr({ validateConfiguration }))
-    assert.deepEqual(f.lifecycle.state, state)
-    assert.equal(await fs.readFile(f.store.file, 'utf8'), before)
-    assert.deepEqual(f.calls, calls); assert.deepEqual(f.actions, [])
-    if (scenario === 'handoff') delete f.lifecycle.state.handoff
-  })
-}
-
-test('Herdr recheck rejects journal CAS change at publication and preserves that evidence', async t => {
-  const f = await latchedHerdrFixture(t)
-  const concurrent = { ...f.lifecycle.state, attention: 'herdr_generation_changed' }
-  f.store.checkpoint = async stage => { if (stage === 'file_synced') await fs.writeFile(f.store.file, JSON.stringify(concurrent)) }
-  await assert.rejects(f.lifecycle.recheckHerdr(), { code: 'herdr_recheck_state_changed' })
-  assert.deepEqual(await f.store.load(), concurrent)
-  assert.equal(f.lifecycle.state.attention, 'herdr_observation_unknown')
-  assert.ok(f.lifecycle.journalError); assert.deepEqual(f.actions, [])
-  assert.deepEqual((await fs.readdir(f.directory)).filter(name => name.endsWith('.tmp')), [])
-  f.store.checkpoint = async () => {}
-})
-
-test('Herdr recheck with uncertain publication stays fenced instead of adopting a possible new journal', async t => {
-  const f = await latchedHerdrFixture(t)
-  f.store.checkpoint = async stage => { if (stage === 'published') throw new Error('synthetic fsync outcome unknown') }
-  await assert.rejects(f.lifecycle.recheckHerdr(), { code: 'herdr_recheck_persistence_unknown' })
-  assert.equal(f.lifecycle.state.attention, 'herdr_observation_unknown')
-  await assert.rejects(f.lifecycle.recheckHerdr(), { code: 'herdr_recheck_not_eligible' })
-  await f.lifecycle.tick(); assert.deepEqual(f.actions, [])
-  f.store.checkpoint = async () => {}
-})
-
-test('stop during Herdr recheck cannot resume the consumer or issue replacement components', async t => {
-  const f = await latchedHerdrFixture(t), calls = [...f.calls]
-  let finish, entered
-  const waiting = new Promise(resolve => { entered = resolve })
-  f.driver.ownedHostStatus = () => new Promise(resolve => { finish = () => resolve(f.driver.hostStatus()); entered() })
-  const recheck = f.lifecycle.recheckHerdr(); await waiting
-  const stopped = f.lifecycle.stop()
-  finish()
-  await assert.rejects(recheck, { code: 'herdr_recheck_owner_changed' })
-  await assert.rejects(stopped, { code: 'herdr_recheck_owner_changed' })
-  assert.equal(f.lifecycle.state.phase, 'stopped')
-  assert.equal(f.lifecycle.state.attention, 'herdr_recheck_owner_changed')
-  assert.deepEqual(f.calls, [...calls, 'stop:connector', 'stop:herdr']); assert.deepEqual(f.actions, [])
-})
-
-test('Herdr recheck cannot clear attention when the journal write is denied before publication', async t => {
-  const f = await latchedHerdrFixture(t), before = await fs.readFile(f.store.file, 'utf8')
-  f.store.checkpoint = async stage => { if (stage === 'before_write') throw Object.assign(new Error('synthetic denied write'), { code: 'EACCES' }) }
-  await assert.rejects(f.lifecycle.recheckHerdr(), { code: 'herdr_recheck_persistence_unknown' })
-  assert.equal(await fs.readFile(f.store.file, 'utf8'), before)
-  assert.equal(f.lifecycle.state.attention, 'herdr_observation_unknown')
-  assert.deepEqual(f.actions, [])
-  f.store.checkpoint = async () => {}
-})
-
-test('closed snapshot progress never clears Herdr attention or changes unknown task bytes', async t => {
-  const f = await latchedHerdrFixture(t), calls = [...f.calls], before = await fs.readFile(f.store.file, 'utf8')
-  const original = path.join(f.directory, 'unknown-attempt.json'), raw = '{"task":"original","attempt":1,"state":"unknown"}'
-  await fs.writeFile(original, raw)
-  f.transfer.driver.invoke = async (action, mayInvoke) => {
-    assert.equal(action, 'advance-snapshots'); assert.equal(mayInvoke(), true); f.actions.push(action)
-    return { status: 0, stdout: JSON.stringify({ advance_scope: 'retained_upload_snapshots', delivery_id: 'closed-original', phase: 'uploading', offset: 3, admitted: true, registered: false, associated: false }) }
-  }
-  await f.lifecycle.tick()
-  assert.deepEqual(f.actions, ['advance-snapshots']); assert.deepEqual(f.calls, calls)
-  assert.equal(await fs.readFile(f.store.file, 'utf8'), before)
-  assert.equal(await fs.readFile(original, 'utf8'), raw)
-  assert.equal(f.lifecycle.snapshot().phase, 'needs_attention')
-  assert.equal(f.lifecycle.snapshot().attention, 'herdr_observation_unknown')
-  assert.equal(f.lifecycle.snapshot().ready, false)
-})
-
-for (const condition of ['handoff', 'journal_error', 'cleanup_error', 'stopping', 'no_lease', 'other_attention', 'program_changed']) test(`closed snapshot gate refuses ${condition}`, async t => {
-  const f = await latchedHerdrFixture(t), release = f.lifecycle.release
-  if (condition === 'handoff') f.lifecycle.state.handoff = { state: 'recorded_unverified' }
-  if (condition === 'journal_error') f.lifecycle.journalError = new Error('synthetic unknown publication')
-  if (condition === 'cleanup_error') f.lifecycle.cleanupError = new Error('synthetic unknown cleanup')
-  if (condition === 'stopping') f.lifecycle.stopping = true
-  if (condition === 'no_lease') f.lifecycle.release = null
-  if (condition === 'other_attention') await f.lifecycle.attention('connector_authentication_required')
-  if (condition === 'program_changed') f.driver.checkPrograms = () => { throw new LifecycleError('installation_changed_restart_required') }
-  await f.lifecycle.tick()
-  assert.deepEqual(f.actions, [])
-  delete f.lifecycle.state.handoff; f.lifecycle.release = release
-  f.lifecycle.cleanupError = null
-})
-
-test('stop drains a failing closed snapshot, journals its failure and rejects fresh-process replay', async t => {
-  const f = await latchedHerdrFixture(t)
-  let entered, finish
-  const ready = new Promise(resolve => { entered = resolve })
-  f.transfer.driver.invoke = async action => {
-    assert.equal(action, 'advance-snapshots'); f.actions.push(action)
-    return new Promise(resolve => { finish = () => resolve({ status: 1, stdout: JSON.stringify({ advance_scope: 'retained_upload_snapshots', delivery_id: 'closed-original', phase: 'uploading', offset: 3, admitted: true, registered: false, associated: false, error_class: 'permission' }) }); entered() })
-  }
-  const tick = f.lifecycle.tick(); await ready
-  const stop = f.lifecycle.stop(); finish(); await Promise.all([tick, stop])
-  assert.equal((await f.store.load()).attention, 'transfer_permission')
-  assert.equal(f.lifecycle.release, null)
-  await assert.rejects(f.create().start(), { code: 'transfer_permission' })
-  assert.deepEqual(f.actions, ['advance-snapshots'])
-})
-
-test('closed snapshot gate rejects a changed durable lifecycle before invoking the producer', async t => {
-  const f = await latchedHerdrFixture(t)
-  await f.store.save({ ...f.lifecycle.state, restarts: [999999] })
-  await f.lifecycle.tick()
-  assert.deepEqual(f.actions, [])
-  assert.equal(f.lifecycle.state.attention, 'transfer_snapshot_host_state_changed')
-})

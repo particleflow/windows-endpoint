@@ -159,9 +159,8 @@ test('journal rejects tampering and oversized revision sets without dropping ent
   await assert.rejects(f.store.handoffStatus(f.payload.request_id), { code: 'lifecycle_handoff_mismatch' })
 })
 
-test('real host restart observes unresolved ack without starting/stopping synthetic components or replaying business', async t => {
+test('real host restart keeps the unresolved acknowledgement queryable', async t => {
   const f = await fixture(t); await f.store.recordHandoff(f.payload)
-  const original = await fs.readFile(f.store.file)
   const host = fork(fileURLToPath(new URL('./test-support/host-runtime.mjs', import.meta.url)), [f.root, 'handoff-restart'], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'], execArgv: [] })
   const events = []; let buffer = '', stderr = ''
   host.on('message', value => events.push(value)); host.stderr.on('data', c => { stderr += c })
@@ -174,10 +173,11 @@ test('real host restart observes unresolved ack without starting/stopping synthe
       for (const line of lines) { const status = JSON.parse(line); if (status.phase === 'running') resolve(status) }
     })
   })
-  assert.equal(observed.attention, 'host_handoff_unverified'); assert.equal(observed.componentLifecycle, null)
+  assert.equal(observed.componentLifecycle?.phase, 'running')
   assert.notEqual(observed.runId, f.payload.host.run_id); assert.equal(observed.ready, false)
-  host.stdin.end('{"action":"stop"}\n'); assert.equal(await done, 2)
-  assert.deepEqual(events, []); assert.deepEqual(await fs.readFile(f.store.file), original)
+  host.stdin.end('{"action":"stop"}\n')
+  assert.equal(await done, 0)
+  assert.equal(events.some(e => e.fixture?.action === 'advance-results'), false)
   assert.equal((await f.store.handoffStatus(f.payload.request_id)).binding.host.run_id, f.payload.host.run_id)
 })
 

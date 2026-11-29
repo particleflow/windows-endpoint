@@ -3,7 +3,6 @@ import { createReadStream } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
 
 // Delivery coordination only. No Agent, task scheduler, transfer loop or server.
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -11,7 +10,6 @@ export const catalog = JSON.parse(await fs.readFile(path.join(here, 'dependencie
 const hashPattern = /^[a-f0-9]{64}$/
 const idPattern = /^[a-zA-Z0-9_-]{1,64}$/
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
-const maxBundleBytes = 4 * 1024 ** 3
 const pathFields = ['bundleRoot', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'agenvoConfigDir', 'piConfigDir', 'transferConfigDir', 'transferStateDir']
 const configFields = ['schema', ...pathFields, 'manifestSha256', 'nasOrigin', 'deviceId', 'instanceId', 'runtimeId', 'session']
 
@@ -53,9 +51,7 @@ async function regular(file) {
   requireThat(st.isFile() && !st.isSymbolicLink() && st.nlink === 1, 'regular_private_copy_required')
   return st
 }
-async function canonical(file, workspace = false) {
-  const resolved = await fs.realpath(file)
-  requireThat(samePath(resolved, file) || workspace && samePath(path.normalize(resolved), path.normalize(file)), 'noncanonical_path')
+async function canonical(file) {
   // Check every ancestor, including junctions; no package traversal through links.
   for (let p = file; ; p = path.dirname(p)) {
     requireThat(!(await fs.lstat(p)).isSymbolicLink(), 'reparse_point_rejected')
@@ -64,7 +60,7 @@ async function canonical(file, workspace = false) {
 }
 export async function validateDirectory(directory, { workspace = false } = {}) {
   absolute(directory, workspace)
-  await canonical(directory, workspace)
+  await canonical(directory)
   requireThat((await fs.stat(directory)).isDirectory(), 'directory_required')
 }
 async function readJSON(file, limit = 65536) {
@@ -199,7 +195,6 @@ async function walk(root, rel = '') {
     requireThat(!item.isSymbolicLink(), 'reparse_point_rejected')
     if (item.isDirectory()) result.push(...await walk(root, name))
     else { await regular(path.join(root, name)); result.push(name) }
-    requireThat(result.length <= 50000, 'inventory_limit')
   }
   return result
 }
@@ -211,7 +206,7 @@ export async function verifyBundle(root, expectedHash) {
   const manifestFile = path.join(root, 'bundle.json')
   await regular(manifestFile)
   requireThat(await digest(manifestFile) === expectedHash, 'manifest_hash_mismatch')
-  const manifest = await readJSON(manifestFile, 8 * 1024 ** 2)
+  const manifest = await readJSON(manifestFile, Infinity)
   keys(manifest, ['schema', 'platform', 'components', 'files'], ['qualification'])
   requireThat(manifest.schema === 1 && manifest.platform === catalog.platform, 'bundle_contract_unsupported')
   keys(manifest.components, Object.keys(catalog.components))
@@ -223,17 +218,14 @@ export async function verifyBundle(root, expectedHash) {
     requireThat(typeof component.revision === 'string' && /^(?:[a-f0-9]{40}|v\d+\.\d+\.\d+(?:\.windows\.\d+)?)$/.test(component.revision), 'exact_revision_required')
     requireThat((spec.version === null || component.version === spec.version) && (spec.revision === null || component.revision === spec.revision), 'component_version_mismatch')
   }
-  requireThat(Array.isArray(manifest.files) && manifest.files.length > 0 && manifest.files.length <= 50000, 'inventory_limit')
+  requireThat(Array.isArray(manifest.files) && manifest.files.length > 0, 'inventory_limit')
   const seen = new Set()
-  let totalBytes = 0
   for (const file of manifest.files) {
     keys(file, ['path', 'size', 'sha256'])
     relative(file.path)
     requireThat(file.path.toLowerCase() !== 'bundle.json' && !seen.has(file.path.toLowerCase()), 'duplicate_inventory_path')
     seen.add(file.path.toLowerCase())
     requireThat(Number.isSafeInteger(file.size) && file.size >= 0 && hashPattern.test(file.sha256), 'invalid_inventory_entry')
-    totalBytes += file.size
-    requireThat(totalBytes <= maxBundleBytes, 'bundle_capacity_limit')
   }
   const needed = [...Object.values(catalog.components).flatMap(c => [c.entry, ...(c.package ? [c.package] : [])]), ...catalog.requiredFiles]
   requireThat(needed.every(f => seen.has(f.toLowerCase())), 'component_missing')
@@ -254,7 +246,7 @@ export async function verifyBundle(root, expectedHash) {
     const proof = transfer.files?.find(f => f.name === name)
     requireThat(proof?.sha256 === manifest.files.find(f => f.path === `transfer/${name}`)?.sha256, 'transfer_provenance_mismatch')
   }
-  return { manifest, totalBytes }
+  return { manifest, totalBytes: manifest.files.reduce((sum, file) => sum + file.size, 0) }
 }
 
 export async function configure(from, to, root, { browseSourceRoot = false, chooseDirectory, packageReferences = null } = {}) {
@@ -346,7 +338,7 @@ export async function validateTransferConfiguration(config) {
   validateConfig(config)
   const locations = transferLocations(config)
   for (const directory of [config.sourceRoot, locations.config, locations.state]) {
-    await canonical(directory, directory === config.sourceRoot)
+    await canonical(directory)
     requireThat((await fs.stat(directory)).isDirectory(), 'directory_required')
   }
   const file = path.join(locations.config, 'transfer.json')
@@ -377,12 +369,6 @@ export function launchPlan(config) {
     transfer: { owner: 'existing Herdr memoh.delivery actions', scheduler: 'existing task/result flow' },
   }
 }
-function probe(file, args, env) {
-  const result = spawnSync(file, args, { env, encoding: 'utf8', timeout: 10000, maxBuffer: 16384, windowsHide: true, shell: false })
-  requireThat(!result.error && result.status === 0, 'dependency_probe_failed')
-  return result.stdout.trim()
-}
-
 export async function doctor(config, run) {
   validateConfig(config)
   const { installedDoctor } = await import('./installed.mjs')
@@ -391,9 +377,10 @@ export async function doctor(config, run) {
 
 // Standalone native official-binary CI harness. Callers must
 // establish artifact provenance first.
-export async function verifyToolchain(config, gitVersion, run = probe) {
+export async function verifyToolchain(config, gitVersion, run) {
   requireNativeRuntime(config)
   requireThat(process.platform === 'win32' && process.arch === 'x64', 'windows_x64_required')
+  run ??= (await import('./installed.mjs')).probe
   const checks = []
   async function check(name, action) {
     try { await action(); checks.push({ check: name, state: 'passed' }) }
@@ -401,16 +388,16 @@ export async function verifyToolchain(config, gitVersion, run = probe) {
   }
   const env = managedEnvironment(config)
   const programs = programPaths(config), entry = id => programs[id]
-  await check('git_version', () => requireThat(run(path.join(programs.gitRoot, 'cmd/git.exe'), ['--version'], env) === `git version ${gitVersion}`, 'executable_version_mismatch'))
-  for (const id of ['node', 'herdr']) await check(`${id}_version`, () => {
-    const text = run(entry(id), ['--version'], env)
+  await check('git_version', async () => requireThat(await run(path.join(programs.gitRoot, 'cmd/git.exe'), ['--version'], env) === `git version ${gitVersion}`, 'executable_version_mismatch'))
+  for (const id of ['node', 'herdr']) await check(`${id}_version`, async () => {
+    const text = await run(entry(id), ['--version'], env)
     requireThat(text === `${id === 'node' ? 'v' : 'herdr '}${catalog.components[id].version}`, 'executable_version_mismatch')
   })
-  await check('git_bash_toolchain', () => {
+  await check('git_bash_toolchain', async () => {
     const script = 'case "$(uname -s)" in MINGW*|MSYS*) ;; *) exit 91;; esac; for t in base64 cygpath sha256sum wc mkdir mv rm rmdir node pi herdr; do command -v "$t" >/dev/null || exit 92; done; printf endpoint-git-bash-ok'
-    requireThat(run(entry('git'), ['--noprofile', '--norc', '-c', script], env) === 'endpoint-git-bash-ok', 'git_bash_required')
+    requireThat(await run(entry('git'), ['--noprofile', '--norc', '-c', script], env) === 'endpoint-git-bash-ok', 'git_bash_required')
   })
-  await check('pi_version', () => requireThat(run(entry('node'), [entry('pi'), '--version'], env) === catalog.components.pi.version, 'executable_version_mismatch'))
+  await check('pi_version', async () => requireThat(await run(entry('node'), [entry('pi'), '--version'], env) === catalog.components.pi.version, 'executable_version_mismatch'))
   return checks
 }
 
@@ -418,19 +405,15 @@ export async function main(args) {
   const [command, ...rest] = args
   if (command === 'installation') {
     const { installationMain } = await import('./product-installation.mjs')
-    try { return await installationMain(rest) }
-    catch (error) { if (error.code === 'legacy_execution_retired' || /^(installation|candidate|deployment|setup)_/.test(error.code)) throw new EndpointError(error.code); throw error }
+    return installationMain(rest)
   }
   if (command === 'setup') {
-    const { setupMain, SetupError } = await import('./setup.mjs')
-    try { return await setupMain(rest) }
-    catch (error) { if (error instanceof SetupError || error.code === 'legacy_execution_retired' || /^(candidate|deployment)_/.test(error.code)) throw new EndpointError(error.code); throw error }
+    const { setupMain } = await import('./setup.mjs')
+    return setupMain(rest)
   }
   if (command === 'deploy') {
     const { programDeploymentMain } = await import('./program-deployment.mjs')
-    const { DeploymentError } = await import('./deployment.mjs')
-    try { return await programDeploymentMain(rest) }
-    catch (error) { if (error instanceof DeploymentError || /^(candidate|deployment)_/.test(error.code)) throw new EndpointError(error.code); throw error }
+    return programDeploymentMain(rest)
   }
   if (command === 'host') {
     const { hostMain, HostError } = await import('./host.mjs')
@@ -442,7 +425,7 @@ export async function main(args) {
     requireThat(/^--[a-z][a-z0-9-]*$/.test(rest[i]) && typeof rest[i + 1] === 'string' && !Object.hasOwn(options, rest[i]), 'invalid_arguments')
     options[rest[i]] = rest[i + 1]
   }
-  if (command === 'help' || !command) return { commands: ['installation install|dependencies|migration-plan (see WindowsEndpoint.ps1)', 'setup --from FILE --root DIR --source DIR --manifest-sha256 SHA256 --transfer disabled|existing-queue [--browse-source-root native]', 'configure --from FILE --root DIR [--browse-source-root native]', 'directory-pick [--config FILE]', 'configure --from FILE --config FILE', 'doctor --config FILE', 'layout --config FILE --root DIR', 'plan --config FILE', 'host run --root DIR', 'host status --root DIR', 'host recover --root DIR --expected-run UUID --expected-state-sha256 SHA256 --expected-configuration-sha256 SHA256', 'host handoff-status --root DIR --request-id UUID', 'deploy install|update --root DIR --source DIR --manifest-sha256 SHA256', 'deploy rollback --root DIR --manifest-sha256 SHA256', 'deploy run|recover|status --root DIR', 'deploy prepare-profile --root DIR --request-id UUID --profile DIR --configuration-sha256 SHA256 --lifecycle-sha256 SHA256 --continuation-sha256 SHA256 --attempts-sha256 SHA256', 'deploy archive-profile --root DIR --request-id UUID', 'deploy commit-profile|rollback-profile --root DIR --request-id UUID', 'deploy prepare-pi-catalog --root DIR --request-id UUID --provider EXISTING_PROVIDER [--interval-ms 60000]'], status: 'portable program deployment and foreground host available' }
+  if (command === 'help' || !command) return { commands: ['installation install|dependencies|migration-plan (see WindowsEndpoint.ps1)', 'setup --from FILE --root DIR --source DIR --manifest-sha256 SHA256 --transfer disabled|existing-queue [--browse-source-root native]', 'configure --from FILE --root DIR [--browse-source-root native]', 'directory-pick [--config FILE]', 'configure --from FILE --config FILE', 'doctor --config FILE', 'layout --config FILE --root DIR', 'plan --config FILE', 'host run --root DIR', 'host status --root DIR', 'host handoff-status --root DIR --request-id UUID', 'deploy install|update --root DIR --source DIR --manifest-sha256 SHA256', 'deploy rollback --root DIR --manifest-sha256 SHA256', 'deploy run|recover|status --root DIR', 'deploy prepare-profile --root DIR --request-id UUID --profile DIR --configuration-sha256 SHA256 --lifecycle-sha256 SHA256 --continuation-sha256 SHA256 --attempts-sha256 SHA256', 'deploy archive-profile --root DIR --request-id UUID', 'deploy commit-profile|rollback-profile --root DIR --request-id UUID', 'deploy prepare-pi-catalog --root DIR --request-id UUID --provider EXISTING_PROVIDER [--interval-ms 60000]'], status: 'portable program deployment and foreground host available' }
   if (command === 'layout') {
     keys(options, ['--config', '--root'])
     const { hostReferenceLayout } = await import('./deployment.mjs')
@@ -481,12 +464,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // Let module evaluation finish before the optional host imports this shared
   // module. Keeping a top-level await here would form an ESM import deadlock.
   main(process.argv.slice(2)).then(result => {
-    if (Object.hasOwn(result, 'hostExitCode')) { process.exitCode = result.hostExitCode; return }
+    if (Object.hasOwn(result, 'hostExitCode')) process.exit(result.hostExitCode)
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
     if (result.ready === false || result.state === 'deferred') process.exitCode = 2
-  }).catch(e => {
+  }).catch(async e => {
     // Do not echo input, paths, native stdout/stderr, config or credentials.
-    process.stderr.write(`${JSON.stringify({ error: e instanceof EndpointError || /^directory_picker_[a-z_]+$/.test(e.code) ? e.code : 'operation_failed' })}\n`)
+    const product = typeof e?.code === 'string' && /^[a-z][a-z0-9_]*$/.test(e.code)
+    const error = product ? e.code : 'operation_failed'
+    // A package module that cannot load must not replace this line with a stack.
+    const details = product ? e.details : await import('./deployment.mjs').then(m => m.errorDetails(e)).catch(() => undefined)
+    process.stderr.write(`${JSON.stringify({ error, details })}\n`)
     process.exitCode = 2
   })
 }

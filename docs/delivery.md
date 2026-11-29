@@ -27,7 +27,7 @@ They do not turn historical data into a new installation or execution request.
 
 Current boundaries are documented in [explicit runtime](explicit-runtime.md),
 [foreground host](foreground-host.md), [handoff journal](host-handoff-journal.md)
-and [retirement follow-up](agenvo-retirement-followup.md). Original unknown
+and [explicit runtime](explicit-runtime.md). Original unknown
 operations, RootHash, raw HostBinding, Pi sessions and source exports must retain
 their original identities and locations. An update never invents a handoff.
 

@@ -1,11 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
+import fsMethods from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { catalog, configure, digest, doctor, launchPlan, main, transferLocations, validateConfig, validateTransferConfiguration, verifyBundle } from './endpoint.mjs'
+import { catalog, configure, digest, doctor, launchPlan, main, transferLocations, validateConfig, validateTransferConfiguration, validateDirectory, verifyBundle } from './endpoint.mjs'
+import { ForegroundHost } from './host.mjs'
 import { installedFixture, nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { stageCandidate, verifyCandidate } from './candidate.mjs'
 import { programPackage } from './test-support/program-package.mjs'
@@ -112,7 +115,60 @@ test('reject linked package content and junction ancestors', async t => {
   await fs.unlink(path.join(f.base, 'outside-link'))
   const alias = path.join(f.base, 'linked-bundle')
   await fs.symlink(f.root, alias, process.platform === 'win32' ? 'junction' : 'dir')
-  await assert.rejects(verifyBundle(alias, f.hash), /noncanonical_path|reparse_point_rejected/)
+  await assert.rejects(verifyBundle(alias, f.hash), /reparse_point_rejected/)
+})
+
+// Drive-letter aliases are a spelling, not a link. Windows-only; a free letter
+// is mounted with subst and released by the same test.
+async function aliasDrive(t, base) {
+  if (process.platform !== 'win32') return null
+  const subst = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/subst.exe')
+  const mounted = drive => (spawnSync('cmd', ['/c', 'subst'], { encoding: 'utf8', timeout: 10000 }).stdout || '')
+    .split(/\r?\n/).some(line => line.trim().toUpperCase().startsWith(`${drive.toUpperCase()}\\:`))
+  for (let code = 90; code >= 68; code--) {
+    const drive = String.fromCharCode(code) + ':'
+    if (mounted(drive)) continue
+    try { await fs.stat(`${drive}\\`); continue } catch {}
+    if (spawnSync(subst, [drive, base], { encoding: 'utf8', timeout: 10000 }).status !== 0) continue
+    t.after(() => {
+      const line = (spawnSync('cmd', ['/c', 'subst'], { encoding: 'utf8', timeout: 10000 }).stdout || '')
+        .split(/\r?\n/).find(item => item.trim().toUpperCase().startsWith(`${drive.toUpperCase()}\\:`))
+      if (line && line.toLowerCase().includes(base.toLowerCase())) spawnSync(subst, [drive, '/D'], { encoding: 'utf8', timeout: 10000 })
+    })
+    return drive
+  }
+  return null
+}
+
+test('a directory spelled through a drive alias is accepted', async t => {
+  if (process.platform !== 'win32') return t.skip('Windows drive aliases only')
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'endpoint alias ')))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  await fs.mkdir(path.join(base, 'root'))
+  const drive = await aliasDrive(t, base)
+  if (!drive) return t.skip('no free drive letter for a subst alias')
+  const spelled = `${drive}\\root`
+  assert.notEqual(await fs.realpath(spelled), spelled)
+  await validateDirectory(spelled)
+})
+
+test('one installation root has one host lease regardless of path spelling', async t => {
+  if (process.platform !== 'win32') return t.skip('Windows drive aliases only')
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'endpoint alias lease ')))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const real = path.join(base, 'root')
+  await fs.mkdir(real)
+  const drive = await aliasDrive(t, base)
+  if (!drive) return t.skip('no free drive letter for a subst alias')
+  const alias = `${drive}\\root`
+  const first = new ForegroundHost({ root: real })
+  try {
+    await first.acquireHost()
+    await assert.rejects(new ForegroundHost({ root: alias }).acquireHost(), { code: 'endpoint_already_owned' })
+  } finally { if (first.release) await first.release() }
+  const second = new ForegroundHost({ root: alias })
+  await second.acquireHost()
+  if (second.release) await second.release()
 })
 
 test('full inventory catches missing transitive npm payload', async t => {
@@ -135,11 +191,11 @@ test('transfer binary provenance remains tied to the exact component commit', as
 test('configuration has no secret fields, rejects malformed origin and overlapping roots', async t => {
   const { config } = await fixture(t)
   for (const nasOrigin of ['https://user:secret@example.test', 'https://example.test/api/../other', 'https://example.test?token=secret', 'ftp://example.test/api', 'relative/api', 'https://host.invalid']) assert.throws(() => validateConfig({ ...config, nasOrigin }), /api_base_invalid/)
-  for (const nasOrigin of ['http://nas.example.test:18068/api', 'http://192.168.1.10/api', 'http://10.0.0.5:18080/api', 'http://[fd00::10]:8443/api', 'http://[::ffff:172.16.0.29]/api', 'https://nas.example.test:18443/api']) {
+  for (const nasOrigin of ['http://nas.example.com:18068/api', 'http://192.0.2.10/api', 'http://198.51.100.5:18080/api', 'http://[2001:db8::10]:8443/api', 'http://[::ffff:192.0.2.29]/api', 'https://nas.example.com:18443/api']) {
     const accepted = { ...config, nasOrigin }
     assert.equal(validateConfig(accepted), accepted)
   }
-  for (const nasOrigin of ['http://203.0.113.10:0/api', 'http://127.0.0.1/api//v1', 'http://[fe80::1]/api/../x', 'http://010.1.1.1:65536/api']) assert.throws(() => validateConfig({ ...config, nasOrigin }), /api_base_invalid/)
+  for (const nasOrigin of ['http://203.0.113.10:0/api', 'http://127.0.0.1/api//v1', 'http://[2001:db8::1]/api/../x', 'http://192.0.2.1:65536/api']) assert.throws(() => validateConfig({ ...config, nasOrigin }), /api_base_invalid/)
   assert.throws(() => validateConfig({ ...config, oauthToken: 'secret' }), /unknown_or_missing_field/)
   assert.throws(() => validateConfig({ ...config, sourceRoot: config.agenvoConfigDir }), /data_package_overlap/)
   assert.throws(() => validateConfig({ ...config, transferStateDir: config.piConfigDir }), /herdr_plugin_state_mismatch/)
@@ -176,6 +232,25 @@ test('staging resumes around inert interrupted copies, is idempotent, preserves 
   assert.equal(await fs.readFile(path.join(f.config.piConfigDir, 'auth.json'), 'utf8'), 'SYNTHETIC UNREAD PI CONFIG')
 })
 
+for (const fault of ['rename', 'checkpoint', 'copyFile']) {
+  test(`staging failure at ${fault} preserves the error and removes the pending copy`, async t => {
+    const f = await nativeInstalledFixture(t)
+    const pkg = await programPackage(path.join(f.base, 'candidate'), 'copy', { native: true })
+    const dest = path.join(f.base, 'packages')
+    await fs.mkdir(dest)
+    const error = Object.assign(new Error(fault), { code: fault === 'rename' ? 'EPERM' : 'EIO' })
+    const fail = () => { throw error }
+    if (fault !== 'checkpoint') {
+      const mock = t.mock.method(fsMethods, fault, fail)
+      syncBuiltinESMExports()
+      t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+    }
+    const options = fault === 'checkpoint' ? { checkpoint: fail } : {}
+    const result = await Promise.allSettled([stageCandidate(pkg.directory, dest, pkg.hash, options)])
+    assert.deepEqual({ original: result[0].reason === error, entries: await fs.readdir(dest) }, { original: true, entries: [] })
+  })
+}
+
 test('corrupt published candidate is never overwritten or repaired', async t => {
   const f = await nativeInstalledFixture(t)
   const pkg = await programPackage(path.join(f.base, 'candidate'), 'copy', { native: true })
@@ -210,7 +285,9 @@ test('CLI diagnostics use bounded codes and a failing exit status', () => {
   const cli = fileURLToPath(new URL('./endpoint.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [cli, 'doctor', '--config', 'PRIVATE-NAS-TOKEN'], { encoding: 'utf8' })
   assert.equal(result.status, 2)
-  assert.deepEqual(JSON.parse(result.stderr), { error: 'operation_failed' })
+  const output = JSON.parse(result.stderr)
+  assert.match(output.details.frame, /^endpoint\.mjs:\d+$/)
+  assert.deepEqual(output, { error: 'operation_failed', details: {code:'ENOENT', syscall:'lstat', name:'Error', frame:output.details.frame} })
   assert.ok(!result.stderr.includes('PRIVATE-NAS-TOKEN'))
 })
 
@@ -269,7 +346,7 @@ for (const schema of [1, 2]) {
   test(`schema ${schema} API base retains bounded unambiguous parsing`, async t => {
     const f = await apiBaseFixture(t, schema)
     for (const base of ['https://@nas.example.test/api', 'https://nas.example.test/\tapi', 'https://nas.example.test/☃', `https://nas.example.test/${'x'.repeat(2048)}`,
-      'http://nas.lan/api/../other', 'http://203.0.113.10:0/api', 'Http://10.0.0.5/api', 'http://10.0.0.5/api/../other']) {
+      'http://nas.example.test/api/../other', 'http://203.0.113.10:0/api', 'Http://198.51.100.5/api', 'http://198.51.100.5/api/../other']) {
       f.setBase(base)
       assert.throws(() => validateConfig(f.config), { code: 'api_base_invalid' })
     }

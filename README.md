@@ -31,11 +31,11 @@ Historical task restoration and external-process adoption remain unimplemented.
 ## Layout
 
 - `endpoint.mjs`, `endpoint.ps1`: delivery CLI and explicit-hash Windows bootstrap.
-- `host.mjs`: local foreground entry, status snapshots and bounded per-run logs.
+- `host.mjs`: local foreground entry, status snapshots and per-run logs.
 - `runtime.mjs`: explicit local inventory/configuration checks and native adapter wiring.
 - `installed.mjs`: existing official installation references, probes and profile comparison.
 - `session-diagnostics.mjs`: bounded saved-history and native session observations.
-- `lifecycle.mjs`, `owned-herdr.ps1`: foreground coordination and owned-peer API client.
+- `lifecycle.mjs`: foreground coordination and component recovery.
 - `transfer-lifecycle.mjs`, `transfer-contract.mjs`: internal finite command consumer
   and strict producer decisions; no Agent task replay or second queue.
 - `deployment.mjs`, `deployment-layout.json`: shared staging/selection transactions
@@ -65,21 +65,18 @@ It uses read-only repository permissions and no repository secrets. Windows
 behavior is verified on Windows runners; Linux fixture results are not Windows
 runtime evidence. Branch protection is configured separately in GitHub.
 
-The migration started from `Persisted panes were not restored`; the fixture now
-waits for the official persisted snapshot before injecting a crash. See
+The migration started from `Persisted panes were not restored`. See
 [lifecycle diagnosis](docs/lifecycle-diagnosis.md) for source and CI evidence.
 Passing tests apply only to the tested commit.
 
-Official Herdr 0.9.5 live handoff is Unix-only. The Windows fixture asserts its
-exact unsupported response while preserving the server, panes and an in-flight
-synthetic command. This is rejection safety, not seamless handoff support.
+Official Herdr 0.9.5 live handoff is Unix-only.
 The endpoint program can switch compatible candidates after normal shutdown.
 Updating official components and handing off active Pi work remain separate;
 no Windows live handoff or automatic task replay is added.
 
 The finite consumer coalesces hints, honors producer deadlines and drains an
 invocation before shutdown. The current candidate source is Memoh
-`62d27ed995c53f405297eb0069290f3aefba2c51` / plugin 0.10.1; CI builds it using its
+`15f40f94b5e369be1fe63c355205cc3ff3c943c4` / plugin 0.10.1; CI builds it using its
 unchanged source build script. The optional LAN policy is read from the same
 private Herdr plugin config root; `configure` reports its path without copying
 addresses into endpoint configuration or changing an existing queue binding.
@@ -107,10 +104,9 @@ Agent, kills busy work, reconciles task receipts or deletes old packages. Unknow
 task/history evidence defers switching. The older all-component offline selector
 still has no production admission-barrier implementation.
 
-The [foreground host](docs/foreground-host.md) can run in an existing canonical
-root using `node endpoint.mjs host run --root DIR`. It accepts only local stdin
-status/stop commands and an explicit owned Herdr observation recheck (see the
-version boundary in that document), holds a lifetime lease and reports configuration, authorization
+The [foreground host](docs/foreground-host.md) can run in an existing absolute
+root using `node endpoint.mjs host run --root DIR`. It accepts local stdin status/stop commands and maintenance requests from
+`node endpoint.mjs deploy stop --root DIR`. It holds a lifetime lease and reports configuration, authorization
 and component qualification separately. Direct `host run` uses that supplied
 program; `deploy run` uses the selected portable program. Real components require
 the existing explicit request and local checks;

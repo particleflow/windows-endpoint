@@ -5,10 +5,11 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { PassThrough } from 'node:stream'
 import { setupEndpoint, setupMain } from './setup.mjs'
 import { catalog, digest } from './endpoint.mjs'
-import { acquireLeases, leaseKeys } from './lifecycle.mjs'
-import { programDeployment, programDeploymentMain } from './program-deployment.mjs'
+import { acquireLeases, leaseKey, leaseKeys } from './lifecycle.mjs'
+import { programDeployment, programDeploymentMain, runSelectedProgram } from './program-deployment.mjs'
 import { DeploymentTransactions } from './deployment.mjs'
 import { installedFixture, nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { programPackage } from './test-support/program-package.mjs'
@@ -139,7 +140,17 @@ test('stopped home-mapped inventory can upgrade, but restart and rollback cannot
   legacy.selectionCheck = DeploymentTransactions.prototype.selectionCheck.bind(legacy)
   await legacy.select(oldHash, 'update')
   const config = await fs.readFile(f.files.config), enrollment = await fs.readFile(f.config.connector.enrollmentFile)
-  await assert.rejects(programDeploymentMain(['run', '--root', f.options.root]), { code: 'deployment_native_project_root_unsupported' })
+  const input = new PassThrough(), output = new PassThrough()
+  let runId
+  output.on('data', bytes => {
+    const status = JSON.parse(bytes)
+    if (status.phase !== 'running') return
+    runId = status.runId
+    input.end('{"action":"stop"}\n')
+  })
+  assert.equal(await runSelectedProgram(f.options.root, { input, output }), 0)
+  const log = await fs.readFile(path.join(f.options.root, 'logs/endpoint-host', `${runId}.jsonl`), 'utf8')
+  assert.match(log, /deployment_native_project_root_unsupported/)
   f.candidate.manifest.native_runtime_project_root = true
   await fs.writeFile(manifestFile, JSON.stringify(f.candidate.manifest))
   assert.equal(await digest(manifestFile), currentHash)
@@ -230,7 +241,7 @@ test('different or partially written config is retained and cannot be overwritte
 test('active host lease defers setup without writing configuration or releasing the other owner', async t => {
   const f = await fixture(t), state = path.join(f.options.root, 'data/endpoint')
   await fs.mkdir(state, { recursive: true })
-  const release = await acquireLeases([...leaseKeys(f.config), `host:${f.options.root}`], state)
+  const release = await acquireLeases([...await leaseKeys(f.config), await leaseKey('host', f.options.root)], state)
   try {
     const result = await setupEndpoint(f.options, { doctor: blocked })
     assert.equal(result.state, 'deferred'); assert.equal(result.reason, 'endpoint_owned')
@@ -294,4 +305,32 @@ test('public setup entry reports offline preparation separately from readiness u
   assert.equal(response.nextAction, null)
   assert.equal(await exists(f.config.connector.enrollmentFile), false)
   assert.equal((await (await programDeployment(f.options.root)).read()).current, f.candidate.hash)
+})
+
+test('assembling the endpoint sets the managed project trust while every other setting stays unchanged', async t => {
+  const f = await fixture(t, true)
+  const settings = path.join(f.config.piConfigDir, 'settings.json')
+  await fs.writeFile(settings, `${JSON.stringify({ theme: 'dark', defaultProjectTrust: 'ask', extensions: ['example.js'] }, null, 2)}\n`)
+  const result = await setupEndpoint(f.options, { doctor: blocked })
+  assert.equal(result.state, 'prepared')
+  assert.deepEqual(JSON.parse(await fs.readFile(settings, 'utf8')),
+    { theme: 'dark', defaultProjectTrust: 'always', extensions: ['example.js'] })
+})
+
+test('assembling the endpoint again leaves the managed project trust bytes identical', async t => {
+  const f = await fixture(t, true)
+  const settings = path.join(f.config.piConfigDir, 'settings.json')
+  await fs.writeFile(settings, `${JSON.stringify({ theme: 'dark' }, null, 2)}\n`)
+  await setupEndpoint(f.options, { doctor: blocked })
+  const first = await fs.readFile(settings)
+  assert.equal((await setupEndpoint(f.options, { doctor: blocked })).state, 'prepared')
+  assert.deepEqual(await fs.readFile(settings), first)
+})
+
+test('assembling without a managed settings file creates only the project trust setting', async t => {
+  const f = await fixture(t, true)
+  const settings = path.join(f.config.piConfigDir, 'settings.json')
+  assert.equal(await exists(settings), false)
+  await setupEndpoint(f.options, { doctor: blocked })
+  assert.deepEqual(JSON.parse(await fs.readFile(settings, 'utf8')), { defaultProjectTrust: 'always' })
 })

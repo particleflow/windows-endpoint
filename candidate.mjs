@@ -23,10 +23,9 @@ export const endpointRouteProducer = '212ae2445fe7a5fbe95479a4f2024069bf83332b'
 // It is already installed on the production host; recording the pair lets that
 // host read its own package instead of failing the kind/producer check.
 export const previousPinnedProducer = 'bbdb0e2748bb5611827803daffa1302e67a2c624'
-// The HTTP-capable generation, superseded only by the reserved-host vector edit.
-// Its Go source and vector verdicts are unchanged, but the installed production
-// packages still record this producer, so they stay readable across the move.
-export const httpCapableProducer = '3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e'
+// The producer pinned by endpoint release 461324d, before dotted result file
+// names were accepted. Recording the pair keeps that released package readable.
+export const previousReleaseProducer = '3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e'
 const historicalProgram = '57ae131eff3fb675a51b6ea5ee945bfa0b9de837'
 const recordedProducerPrograms = new Map([
   [historicalProgram,historicalProducer],
@@ -36,8 +35,7 @@ const recordedProducerPrograms = new Map([
   ['c879d1622eeadcf02ec4b16590ade2cee6e1ac85',endpointRouteProducer],
   ['9f8b0969f3a07d62bb10b04d9de5973888d4bd98',previousPinnedProducer],
   ['f7133563e6e6489086c6550d4774b52c012e01f1',previousPinnedProducer],
-  ['bce2a40af03355130933cbaf8bd1a668e3cd5956',httpCapableProducer],
-  ['de31b9bc0446ffc658f3030246e4e93f922e197d',httpCapableProducer],
+  ['461324d100ed134e2ae1b9755608d258984aeffc',previousReleaseProducer],
 ])
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const demand = (ok, code) => { if (!ok) throw Object.assign(new Error(code), { code }) }
@@ -136,7 +134,7 @@ async function verifyPackage(root, expectedHash, recorded) {
   return { manifest, totalBytes }
 }
 
-// Stage only a verified native program candidate. Incomplete copies remain inert;
+// Stage only a verified native program candidate;
 // no bundle containing retired component installations has a staging adapter.
 export async function stageCandidate(source, destination, expectedHash, { checkpoint = async () => {} } = {}) {
   const verify = async (...args) => {
@@ -147,31 +145,30 @@ export async function stageCandidate(source, destination, expectedHash, { checkp
   const manifestName = 'candidate.json'
   await validateDirectory(destination)
   demand(![path.relative(source, destination), path.relative(destination, source)].some(r => r === '' || (!path.isAbsolute(r) && r !== '..' && !r.startsWith(`..${path.sep}`))), 'stage_root_overlap')
-  const { manifest, totalBytes } = await verify(source, expectedHash)
+  const { manifest } = await verify(source, expectedHash)
   const target = path.join(destination, expectedHash)
   try {
     await fs.lstat(target)
     await verify(target, expectedHash)
     return { state: 'already_staged', manifestSha256: expectedHash }
   } catch (e) { if (e.code !== 'ENOENT') throw e }
-  const space = await fs.statfs(destination)
-  demand(space.bavail * space.bsize >= totalBytes + 64 * 1024 ** 2, 'insufficient_staging_space')
   const pending = path.join(destination, `.pending-${expectedHash}-${randomUUID()}`)
   await fs.mkdir(pending)
-  for (const file of [...manifest.files.map(f => f.path), manifestName]) {
-    const output = path.join(pending, file)
-    await fs.mkdir(path.dirname(output), { recursive: true })
-    await fs.copyFile(path.join(source, file), output, 1)
-    const handle = await fs.open(output, 'r+')
-    try { await handle.sync() } finally { await handle.close() }
-    await checkpoint('file_copied')
-  }
-  await verify(pending, expectedHash)
-  try { await fs.rename(pending, target) }
-  catch (error) {
-    if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)) throw error
-    await verify(target, expectedHash)
-    return { state: 'already_staged', manifestSha256: expectedHash, retainedPending: true }
+  try {
+    for (const file of [...manifest.files.map(f => f.path), manifestName]) {
+      const output = path.join(pending, file)
+      await fs.mkdir(path.dirname(output), { recursive: true })
+      await fs.copyFile(path.join(source, file), output, 1)
+      const handle = await fs.open(output, 'r+')
+      try { await handle.sync() } finally { await handle.close() }
+      await checkpoint('file_copied')
+    }
+    await verify(pending, expectedHash)
+    await fs.rename(pending, target)
+  } catch (error) {
+    try { await fs.rm(pending, { recursive: true, force: true }) }
+    catch (cleanup) { if (error instanceof Error && Object.isExtensible(error) && !('cause' in error)) error.cause = cleanup }
+    throw error
   }
   return { state: 'staged', manifestSha256: expectedHash }
 }

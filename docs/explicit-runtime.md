@@ -24,11 +24,10 @@ The request schema number is distinct from endpoint configuration schema 3.
 `transfer` can explicitly be `disabled`. No executable/argv, provider, credential,
 qualification or test-driver override is accepted. Setup creates no service,
 credential or process. With no request the host remains an observer. Changing
-configuration requires a restart; it never hot-starts or relocates data.
+configuration takes effect on the next start.
 
 Before component execution, the native lifecycle verifies official programs,
-existing enrollment metadata, configured Herdr/Pi roots, original identity and
-unchanged inventory. It holds existing device/config/queue leases. Only the
+existing enrollment metadata, configured Herdr/Pi roots, and original identity. It holds existing device/config/queue leases. Only the
 owned Runtime IPC bridge can stop the connector; an unknown cleanup retains its
 child record and ownership. Herdr retains generation-checked stop semantics.
 No old status.json/run.lock or `doctor --recover-lock` controls a child.
@@ -36,7 +35,7 @@ No old status.json/run.lock or `doctor --recover-lock` controls a child.
 The finite consumer invokes only `lifecycle-summary` and `advance-results` on
 the existing producer and original directory pair. It never submits Pi, creates
 business attempts, reassigns a queue identity or rewrites RootHash/HostBinding.
-Missing feedback or unknown outcomes stay attention. Runtime control credentials
+Unknown outcomes stay visible through the next queue decision. The host reads a fresh summary at the next eligible tick. Runtime control credentials
 and file credentials remain separate. Local online or empty-queue observations
 cannot authenticate the NAS or prove a delivered file.
 
@@ -69,7 +68,7 @@ Original saved configuration, StateStore schema 1/2, handoff observations,
 continuation bindings and session snapshot readers keep their old field spelling
 and hash order. An unresolved acknowledgement remains `outcome_unknown`, never a
 stop/retry permit. These retained readers do not restore old provider execution.
-See the [retirement handoff](agenvo-retirement-followup.md) for exact boundaries.
+Use the original operation locator for historical exports and receipts. A missing receipt leaves export completion unknown. The existing readers preserve the recorded identity and can report historical evidence without running the old writer.
 
 ## Withdrawn endpoint budget setup
 

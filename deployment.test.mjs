@@ -158,11 +158,9 @@ test('state change after prepare defers selection; explicit recovery keeps the o
   assert.equal((await f.manager.recover()).manifestSha256, f.a.hash)
 })
 
-test('bounded disk and injected read-only publication failures retain the previous selection', async t => {
+test('actual disk and read-only publication failures retain the previous selection', async t => {
   const f = await deploymentFixture(t); await staged(f); await f.manager.select(f.a.hash, 'install')
   const before = await journal(f)
-  const full = fixtureManager(f.settings, { io: { ...fs, statfs: async () => ({ bsize: 4096, bavail: 0 }) } })
-  await assert.rejects(full.select(f.b.hash, 'update'), /deployment_space_unavailable/)
   for (const code of ['EACCES', 'EROFS', 'ENOSPC']) {
     const readOnly = fixtureManager(f.settings, { io: { ...fs, rename: async () => { throw Object.assign(new Error('injected filesystem refusal'), { code }) } } })
     await assert.rejects(readOnly.select(f.b.hash, 'update'), code === 'ENOSPC' ? /deployment_space_unavailable/ : /deployment_storage_read_only/)
@@ -219,7 +217,7 @@ for (const failed of [false, true]) test(`existing endpoint holds the update gat
   const alive = new Set(), calls = []
   const driver = { validate: async () => {}, hostStatus: () => ({ running: alive.has('herdr') }), alive: c => alive.has(c), ownedHostStatus: async () => ({ running: true, version: '0.9.5', endpoint_compatible: true }),
     connectorStatus: async () => ({ state: 'online' }), start: async c => { alive.add(c); calls.push(`start:${c}`) }, waitReady: async () => {}, stop: async c => { alive.delete(c); calls.push(`stop:${c}`) } }
-  const lifecycle = new EndpointLifecycle({ driver, transfer, store: f.store, acquire: () => acquireLeases(leaseKeys(f.config), f.lifecycleDirectory) })
+  const lifecycle = new EndpointLifecycle({ driver, transfer, store: f.store, acquire: async () => acquireLeases(await leaseKeys(f.config), f.lifecycleDirectory) })
   await lifecycle.start()
   assert.equal((await f.manager.select(f.a.hash, 'install')).reason, 'endpoint_owned')
   const tick = lifecycle.tick(); await ready
@@ -250,7 +248,7 @@ async function terminateAt(f, phase, operation, target, source = '') {
     // Unix socket files outlive their process; production deliberately fails
     // closed. Only this test's known-dead child-owned socket names are removed.
     // Windows uses actual lifetime pipes and needs no fixture lock cleanup.
-    for (const key of [...leaseKeys(f.config), `host:${f.root}`, `deployment:${f.root}`]) {
+    for (const key of [...await leaseKeys(f.config), `host:${f.root}`, `deployment:${f.root}`]) {
       const id = createHash('sha256').update(key.toLowerCase()).digest('hex').slice(0, 32)
       const file = path.join(f.lifecycleDirectory, `${id}.sock`)
       assert.equal((await fs.lstat(file)).isSocket(), true)

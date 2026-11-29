@@ -36,8 +36,9 @@ test('actual deploy CLI selects the guarded host and loads native discovery insi
     await fs.writeFile(path.join(pkg.directory,'fixture-herdr-boundary.mjs'),`import * as fs from 'node:fs/promises';import path from 'node:path';import {spawn} from 'node:child_process';import {setTimeout as delay} from 'node:timers/promises';
 const p=${JSON.stringify(paths)};
 export async function fixtureRuntime({config,piNativeCatalog}){
-await fs.writeFile(p.binding,JSON.stringify({config,piNativeCatalog}));let child,done,out='',err='';
+let child,done,out='',err='';
 return {snapshot:()=>null,tick:async()=>{},start:async()=>{
+try { await fs.writeFile(p.binding,JSON.stringify({config,piNativeCatalog}),{flag:'wx'}) } catch(error) { if(error.code==='EEXIST')return; throw error }
 const env={HOME:${JSON.stringify(original.base)},PATH:process.env.PATH,PI_CODING_AGENT_DIR:config.piConfigDir};
 for(const k of ['SystemRoot','WINDIR','COMSPEC','TEMP','TMP','APPDATA','LOCALAPPDATA'])if(process.env[k])env[k]=process.env[k];
 child=spawn(config.programs.node,[path.join(config.programs.piPackage,'dist/bundle/cli.js'),'--mode','json','--provider','approved','--model','selected','--session-dir',p.sessions,'--session-id',${JSON.stringify(randomUUID())},'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files'],{cwd:config.sourceRoot,env,stdio:['pipe','pipe','pipe']});
@@ -58,12 +59,16 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   const settingsStamp=await fs.stat(path.join(f.config.piConfigDir,'settings.json'),{bigint:true})
   const endpoint=fileURLToPath(new URL('../endpoint.mjs',import.meta.url)),children=[]
   function cli(args){const child=spawn(process.execPath,[endpoint,'deploy',...args],{stdio:['pipe','pipe','pipe']});let out='',err='';child.stdout.on('data',v=>{out+=v});child.stderr.on('data',v=>{err+=v});const done=new Promise(resolve=>child.once('close',code=>resolve(code)));const p={child,done,out:()=>out,err:()=>err};children.push(p);return p}
-  t.after(async()=>{for(const p of children)if(p.child.exitCode===null){p.child.kill('SIGKILL');await p.done}})
+  t.after(async()=>{
+    await fs.writeFile(paths.release,'fixture teardown').catch(()=>{})
+    for(const p of children)if(p.child.exitCode===null){p.child.stdin.end('{"action":"stop"}\n');await p.done}
+  })
   async function waitFor(read,predicate){const end=Date.now()+12000;while(Date.now()<end){const v=await read();if(predicate(v))return v;await delay(30)}throw Error('selected deploy fixture deadline')}
   const preparation=cli(['prepare-pi-catalog','--root',f.root,'--request-id',randomUUID(),'--provider','approved','--interval-ms','1000'])
   preparation.child.stdin.end();assert.equal(await preparation.done,0,preparation.err());assert.equal(JSON.parse(preparation.out()).state,'prepared_native_catalog')
   const running=cli(['run','--root',f.root])
-  await waitFor(running.out,text=>text.includes('"phase":"running"'))
+  await waitFor(running.out,text=>text.includes('"phase":"running"') || running.child.exitCode !== null)
+  assert.ok(running.out().includes('"phase":"running"'), JSON.stringify({exit:running.child.exitCode,status:running.out(),error:running.err()}))
   const observed=JSON.parse(await fs.readFile(paths.audit,'utf8')),forwarded=JSON.parse(await fs.readFile(paths.binding,'utf8'))
   assert.deepEqual(forwarded.config,f.config);assert.equal(forwarded.piNativeCatalog.profileDir,f.config.piConfigDir)
   assert.equal(forwarded.piNativeCatalog.providerId,'approved');assert.equal(observed.provider,'approved');assert.equal(observed.model,'selected')
@@ -82,14 +87,15 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   const after=await fs.stat(path.join(f.config.piConfigDir,'settings.json'),{bigint:true})
   for(const key of ['ino','mode','mtimeNs','ctimeNs'])assert.equal(after[key],settingsStamp[key])
   assert.equal((await fs.stat(path.join(f.config.piConfigDir,'extensions',nativeCatalogReferenceName))).nlink,1)
-  // Unknown durable work/attention is retained and prevents a new Pi launch.
+  // The foreground can restart while the original receipt remains queryable.
+  // The fixture workload above is explicitly dispatched once.
   const receipt=path.join(f.config.sourceRoot,'.memoh-computer/attempts/original/receipt.json'),unknown='{"state":"unknown","prompt_submitted":false,"pi_session":"original"}'
   await fs.mkdir(path.dirname(receipt),{recursive:true});await fs.writeFile(receipt,unknown)
   const store=new StateStore(f.manager.lifecycleDirectory,f.config.deviceId),state=await store.load()
   await store.save({...state,phase:'needs_attention',attention:'task_outcome_unknown'})
   const originalState=await fs.readFile(store.file,'utf8'),originalBinding=await fs.readFile(paths.binding,'utf8')
   const blocked=cli(['run','--root',f.root]);await waitFor(blocked.out,text=>text.includes('"phase":"running"'))
-  blocked.child.stdin.end('{"action":"stop"}\n');assert.equal(await blocked.done,2)
+  blocked.child.stdin.end('{"action":"stop"}\n');assert.equal(await blocked.done,0)
   assert.equal(await fs.readFile(receipt,'utf8'),unknown);assert.equal(await fs.readFile(store.file,'utf8'),originalState)
   assert.equal(await fs.readFile(paths.binding,'utf8'),originalBinding);assert.equal(gets,finishedGets);assert.equal(inference,0)
   console.log(JSON.stringify({entry:'endpoint deploy run -> selected host -> isolated Herdr boundary -> official Pi 1.4.0 JSON',nativeResourceActuallyLoaded:true,originalIdentityAndProfile:true,userExtensionPreserved:true,modelUnchanged:true,userFilesUnchanged:true,normalExitCancels:true,unknownWorkNotReplayed:true,inferenceRequests:0,originalWindowsACLs:originalAcls.size===3?'exactly_preserved':'not_exercised',windowsHerdrExe:'not exercised'}))

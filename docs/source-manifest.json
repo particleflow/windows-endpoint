@@ -91,11 +91,6 @@
       "sourceSha256": "cdfd1fd830ff1699a2d64fd00ae81739d14c5f6dd64bdbde58971a2dd217cbb1"
     },
     {
-      "sourcePath": "contrib/windows-endpoint/owned-herdr.ps1",
-      "destinationPath": "owned-herdr.ps1",
-      "sourceSha256": "64bd917716e617606e7a40022872301b348a61a29ed5978d1ecc8ce10041ac39"
-    },
-    {
       "sourcePath": "contrib/windows-endpoint/transfer-lifecycle-contract.md",
       "destinationPath": "docs/transfer-lifecycle-contract.md",
       "sourceSha256": "061f9c6cdfefd4b9c120351daeeb8cf9647c73d3023dc53411d4419948b047a1"

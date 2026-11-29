@@ -39,7 +39,7 @@ export async function pickDirectory({ initialPath = null } = {}, { choose = nati
     return { state: 'cancelled', configurationChanged: false }
   }
   demand(response.state === 'selected' && Object.keys(response).sort().join(',') === 'path,state' &&
-    typeof response.path === 'string' && response.path.length <= 4096 && !/[\x00-\x1f]/.test(response.path) &&
+    typeof response.path === 'string' && !/[\x00-\x1f]/.test(response.path) &&
     path.isAbsolute(response.path), 'directory_picker_response_invalid')
   try { demand((await stat(response.path)).isDirectory(), 'directory_picker_not_directory') }
   catch (error) { if (error instanceof DirectorySelectionError) throw error; throw new DirectorySelectionError('directory_picker_directory_unavailable') }

@@ -17,7 +17,7 @@ RUNTIME_FILES = (
     'pi-native-catalog-transaction.mjs', 'producer-upgrade.mjs', 'producer-reference.mjs', 'producer-reference.ps1',
     'native-connector.mjs', 'native-connector-child.mjs', 'setup.mjs', 'host-recovery.mjs', 'host-recovery.ps1',
     'directory-selection.mjs', 'directory-selection.ps1',
-    'lifecycle.mjs', 'handoff.mjs', 'owned-herdr.ps1', 'session-continuation.mjs',
+    'lifecycle.mjs', 'handoff.mjs', 'session-continuation.mjs',
     'session-diagnostics.mjs', 'transfer-contract.mjs', 'transfer-lifecycle.mjs',
     'deployment.mjs', 'deployment-layout.json', 'candidate.mjs', 'program-deployment.mjs', 'dependencies.json', 'LICENSE',
 )
@@ -27,6 +27,7 @@ PRODUCER_FILES = (
     'verify-fixtures.ps1',
 )
 TEMPLATES = {
+    'deploy/task/register-task.ps1': 'register-task.ps1',
     'packaging/README.md': 'README.md',
     'packaging/runtime.example.json': 'examples/runtime.example.json',
     'packaging/endpoint.native-runtime.example.json': 'examples/endpoint.native-runtime.example.json',
@@ -65,7 +66,7 @@ def runtime_payload(root, pin):
             or proof.get('package_name') != '@memohai/runtime' or proof.get('package_version') != pin['version']):
         raise ValueError('Runtime source/version mismatch')
     files = proof.get('files')
-    if not isinstance(files, list) or not files or len(files) > 200:
+    if not isinstance(files, list) or not files:
         raise ValueError('Runtime inventory invalid')
     payload = {}
     for entry in files:

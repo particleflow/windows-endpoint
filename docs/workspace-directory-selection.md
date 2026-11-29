@@ -72,7 +72,7 @@ Memoh workdir browsing and task `WorkDir` validation already accept Windows UNC.
 The endpoint now accepts UNC only for schema 2/3 `sourceRoot` and the associated
 workspace/attempt reads. Program paths, private component configuration and host
 installation paths keep their original local-drive restrictions. Existing
-filesystem/canonical/reparse checks still run; a selected or syntactically valid
+filesystem/reparse checks still run; a selected or syntactically valid
 UNC path alone does not prove the share is reachable or authenticated. No old
 queue binding or task root is rewritten to the new selection.
 The existing candidate manifest marks `workspace_unc_source_root`; selecting or

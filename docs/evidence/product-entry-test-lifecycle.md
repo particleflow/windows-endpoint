@@ -14,7 +14,7 @@ five tests, four pass, zero fail, one cancelled, with `Promise resolution is sti
 pending but the event loop has already resolved`. The runner then reported
 `The operation was canceled.` Bootstrap/hash commands had not completed.
 
-The workflow's delivery job has an eight-minute bound. The available log does
+The workflow's delivery job has a twelve-minute bound. The available log does
 not identify the cancellation actor or prove that this bound fired. A subsequent
 job-metadata request returned Forbidden; it was not retried through another
 entry. Cancellation is not a field TLS, credential or producer-contract failure.

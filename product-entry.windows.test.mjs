@@ -13,7 +13,7 @@ import { programPackage } from './test-support/program-package.mjs'
 import { setupEndpoint } from './setup.mjs'
 import { installProduct } from './product-installation.mjs'
 import { digest } from './endpoint.mjs'
-import { childExitDeadline } from './test-support/child-exit-deadline.mjs'
+import { childExitDeadline, stopHost } from './test-support/child-exit-deadline.mjs'
 
 assert.equal(process.platform,'win32','this differential entry test requires actual Windows')
 const powershell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
@@ -45,14 +45,22 @@ async function fixture(t,unicodeNode=false,{selectedHost=null}={}){
   return {...f,root,entry:result.entry}
 }
 const args=f=>['-NoProfile','-NonInteractive','-File',f.entry]
-test('stable PowerShell Run forwards the prepared native Pi catalog and preserves old selected-host refusal',async t=>{
+test('stable PowerShell Run forwards prepared Pi catalog and reports an unsupported selected host',async t=>{
   const wrapper=version=>`import fs from 'node:fs/promises';import path from 'node:path';
+import { nativePiCatalogHostOptions } from './pi-native-catalog-profile.mjs';
 ${version===null?'':`export const piNativeCatalogBindingVersion=${version};`}
-export async function runForeground({root,piNativeCatalog}){
+export async function runForeground({root,requestedPiCatalogProvider,recoveryError}){
+ if (recoveryError) process.stderr.write(recoveryError.code+'\\n');
  const config=JSON.parse(await fs.readFile(path.join(root,'config/endpoint.json'),'utf8'));
- process.stdout.write(JSON.stringify({provider:piNativeCatalog?.providerId??null,profile:config.piConfigDir})+'\\n');
- return 0;
-}\n`
+ const packageRoot=import.meta.dirname;
+ const manifest=JSON.parse(await fs.readFile(path.join(packageRoot,'candidate.json'),'utf8'));
+ try {
+  const {piNativeCatalog}=await nativePiCatalogHostOptions({config,packageRoot,manifest,requestedProviderId:requestedPiCatalogProvider});
+  process.stdout.write(JSON.stringify({provider:piNativeCatalog?.providerId??null,profile:config.piConfigDir})+'\\n');
+  return 0;
+ } catch(error) { process.stderr.write(error.message); return 2 }
+}
+`
   for(const version of [1,null]){
     const f=await fixture(t,false,{selectedHost:wrapper(version)})
     const config=path.join(f.root,'config/endpoint.json'),selection=path.join(f.root,'control/deployment.json')
@@ -65,16 +73,15 @@ export async function runForeground({root,piNativeCatalog}){
     await fs.writeFile(models,JSON.stringify({providers:{'existing-magpie':{models:[{id:'selected'}]}}})+'\n')
     const userFiles=[settings,models,path.join(f.config.piConfigDir,'auth.json')]
     const userBytes=await Promise.all(userFiles.map(file=>fs.readFile(file)))
-    await assert.rejects(run(['-PiCatalogProvider','existing-magpie']),error=>error.code===2&&error.stderr.includes('catalog_native_profile_not_prepared'))
+    await assert.rejects(run(['-PiCatalogProvider','existing-magpie']),error=>error.code===2&&
+      error.stderr.includes('catalog_native_profile_not_prepared') &&
+      error.stderr.includes('deployment_pi_native_catalog_unsupported') === (version === null))
     const selected=JSON.parse(await fs.readFile(selection,'utf8')).current
     const prepared=await promisify(execFile)(f.config.programs.node,[path.join(f.root,'packages',selected,'endpoint.mjs'),'deploy','prepare-pi-catalog','--root',f.root,'--request-id',randomUUID(),'--provider','existing-magpie'],{timeout:20000,maxBuffer:16384})
     assert.equal(JSON.parse(prepared.stdout).state,'prepared_native_catalog')
-    if(version===1){
-      const enabled=JSON.parse((await run(['-PiCatalogProvider','existing-magpie'])).stdout)
-      assert.deepEqual(enabled,{provider:'existing-magpie',profile:f.config.piConfigDir})
-    }else{
-      await assert.rejects(run(['-PiCatalogProvider','existing-magpie']),error=>error.code===2&&error.stderr.includes('deployment_pi_native_catalog_unsupported'))
-    }
+    const enabled = await run(['-PiCatalogProvider','existing-magpie'])
+    assert.deepEqual(JSON.parse(enabled.stdout),{provider:'existing-magpie',profile:f.config.piConfigDir})
+    assert.equal(enabled.stderr.includes('deployment_pi_native_catalog_unsupported'), version === null)
     assert.deepEqual(await Promise.all(userFiles.map(file=>fs.readFile(file))),userBytes)
     assert.deepEqual(await Promise.all([config,selection,f.config.connector.enrollmentFile].map(file=>fs.readFile(file))),before)
     assert.equal(await fs.readFile(f.config.connector.enrollmentFile,'utf8'),'SYNTHETIC UNREAD ENROLLMENT')
@@ -116,7 +123,6 @@ test('installed stable PowerShell entry runs and stops the real foreground obser
   const f=await fixture(t,true)
   const child=spawn(powershell,[...args(f),'-Action','Run'],{stdio:['pipe','pipe','pipe'],windowsHide:true})
   let output='',stderr='',closed=false,exitCode=null,exitSignal=null,spawnError=null
-  child.stdin.on('error',()=>{})
   child.stdout.on('data',c=>{output+=c});child.stderr.on('data',c=>{stderr+=c})
   child.once('error',error=>{spawnError=error.code??error.message})
   const done=new Promise(resolve=>child.once('close',(code,signal)=>{
@@ -125,7 +131,7 @@ test('installed stable PowerShell entry runs and stops the real foreground obser
   }))
   const evidence=()=>JSON.stringify({powershell,closed,exitCode,exitSignal,spawnError,stdout:output,stderr})
   t.after(async()=>{
-    try { if(!closed){child.stdin.end('{"action":"stop"}\n');const ok=await childExitDeadline(done.then(()=>true),8000,false);if(!ok)child.kill()} }
+    try { if(!closed){const ok=await childExitDeadline(stopHost(child,done).then(()=>true),8000,false);if(!ok)child.kill()} }
     finally { t.diagnostic(evidence()) }
   })
   const deadline=Date.now()+15000
@@ -133,8 +139,7 @@ test('installed stable PowerShell entry runs and stops the real foreground obser
   assert.ok(output.includes('"phase":"running"'),'installed entry must expose the live foreground observer: '+evidence())
   await delay(150)
   assert.equal(closed,false,'launcher must not substitute immediate EOF for a live foreground control channel')
-  child.stdin.write('{"action":"stop"}\n')
-  assert.equal(await childExitDeadline(done,10000,'deadline'),0,evidence())
+  assert.equal(await childExitDeadline(stopHost(child,done),10000,'deadline'),0,evidence())
   child.stdin.end()
   assert.equal(stderr,'');assert.ok(output.includes('"phase":"stopped"'))
   assert.equal(await fs.readFile(f.config.connector.enrollmentFile,'utf8'),'SYNTHETIC UNREAD ENROLLMENT')

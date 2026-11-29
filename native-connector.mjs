@@ -94,14 +94,11 @@ export class NativeRuntimeConnector {
   }
   status() {
     const c = this.record
-    if (!c?.observation) return null
-    const observation = c.closed && !this.cleanupConfirmed() ? { state: 'needs_attention', lastError: 'native_cleanup_unknown' } : c.observation
-    return { ...observation, pid: c.process.pid, deviceId: this.options.deviceId, runtimeId: this.options.runtimeId,
-      version: this.options.version, updatedAt: c.updatedAt, identity: 'configured_reference_unverified' }
+    return c?.observation && { ...c.observation, pid: c.process.pid, deviceId: this.options.deviceId, runtimeId: this.options.runtimeId,
+      version: this.options.version, updatedAt: c.updatedAt, identity: 'configured_reference_unverified' } || null
   }
   start() {
     if (this.alive() || this.record && !this.record.closed) fail('component_already_owned')
-    if (this.record && !this.cleanupConfirmed()) fail('component_previous_cleanup_unknown')
     const { node, entry, enrollmentFile, cwd, env } = this.options
     const child = spawn(node, [bridge, entry, enrollmentFile], { cwd, env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
     const c = { process: child, startedAt: Date.now(), updatedAt: Date.now(), exited: false, exitObserved: false, closed: false, error: false,
@@ -121,9 +118,6 @@ export class NativeRuntimeConnector {
         const detail = line.trim().slice(event.length).replace(/^:\s*/, '')
         if (detail) ({ disconnect: c.disconnect, closeCode: c.closeCode } = nativeConnectorDisconnect(detail))
       }
-      // Keep a hard failure visible even if the official retry loop subsequently
-      // emits connecting. Lifecycle attention requires its existing owner flow.
-      if (c.observation?.state === 'needs_attention' && value.state !== 'needs_attention') return
       c.observation = value; c.updatedAt = Date.now()
     }
     const sendStop = () => {
@@ -140,23 +134,20 @@ export class NativeRuntimeConnector {
       else observe({ state: 'needs_attention', lastError: message.type === 'load_failed' ? 'native_runtime_failed' : 'native_control_unknown' })
     })
     const consume = (stream, stderr) => {
-      let pending = '', discarding = false
+      let pending = ''
       stream.on('data', chunk => {
         if (stderr) { c.stderrBytes = Math.min(Number.MAX_SAFE_INTEGER, c.stderrBytes + chunk.length); c.stderrCode ||= 'unclassified_stderr' }
         for (const part of chunk.toString('utf8').split(/(?<=\n)/)) {
-          if (!discarding) pending += part
-          if (Buffer.byteLength(pending) > 4096) { pending = ''; discarding = true; observe({ state: 'needs_attention', lastError: 'native_output_invalid' }); c.requestStop() }
+          pending += part
           if (part.endsWith('\n')) {
-            if (!discarding) {
-              const observation = nativeConnectorObservation(pending, stderr)
-              if (stderr && observation?.lastError) c.stderrCode = observation.lastError
-              observe(observation, pending)
-            }
-            pending = ''; discarding = false
+            const observation = nativeConnectorObservation(pending, stderr)
+            if (stderr && observation?.lastError) c.stderrCode = observation.lastError
+            observe(observation, pending)
+            pending = ''
           }
         }
       })
-      stream.once('end', () => { if (pending && !discarding) {
+      stream.once('end', () => { if (pending) {
         const observation = nativeConnectorObservation(pending, stderr)
         if (stderr && observation?.lastError) c.stderrCode = observation.lastError
         observe(observation, pending)
@@ -188,6 +179,7 @@ export class NativeRuntimeConnector {
   async waitClosed(timeoutMs = 10000) {
     const c = this.record
     if (!c) return
+    if (timeoutMs === null) return c.done
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) fail('native_connector_stop_timeout_invalid')
     let timer
     try {
@@ -197,7 +189,7 @@ export class NativeRuntimeConnector {
   async stop(timeoutMs = 10000) {
     const c = this.record
     if (!c) return
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000) fail('native_connector_stop_timeout_invalid')
+    if (timeoutMs !== null && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)) fail('native_connector_stop_timeout_invalid')
     c.requestStop()
     await this.waitClosed(timeoutMs)
     // Exit/close is evidence about this exact child, not a global PID lookup or

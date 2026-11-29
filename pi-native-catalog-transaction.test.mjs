@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { randomUUID } from 'node:crypto'
 import { prepareNativePiCatalog,programDeploymentMain,runSelectedProgram } from './program-deployment.mjs'
 import { nativePiCatalogHostOptions,nativeCatalogReferenceName,prepareNativePiCatalogReference } from './pi-native-catalog-profile.mjs'
@@ -9,6 +10,18 @@ import { nativeCatalogPendingName,publishNativeCatalogReference } from './pi-nat
 import { ForegroundHost } from './host.mjs'
 import { acquireLeases } from './lifecycle.mjs'
 import { nativeCatalogInstall } from './test-support/native-catalog-install.mjs'
+
+async function runAndObserve(root) {
+  const input = new PassThrough(), output = new PassThrough()
+  let state
+  output.on('data', chunk => {
+    const current = JSON.parse(String(chunk))
+    if (state || current.phase !== 'running') return
+    state = current; input.end('{"action":"stop"}\n')
+  })
+  assert.equal(await runSelectedProgram(root, { input, output }), 0)
+  return state
+}
 
 async function unchanged(f){
   assert.equal(await fs.readFile(path.join(f.config.piConfigDir,'settings.json'),'utf8'),f.settingsRaw)
@@ -39,20 +52,11 @@ test('an existing different reference is preserved and fails without staging or 
   assert.equal(await fs.readFile(file,'utf8'),'USER REFERENCE: DO NOT REPLACE')
   assert.deepEqual(await fs.readdir(directory),[nativeCatalogReferenceName]);await unchanged(f)
 })
-for(const phase of ['native_catalog_prepared','native_catalog_published','native_catalog_receipt_synced'])test(`interruption at ${phase} blocks startup; only the same explicit request finishes its exact file`,async t=>{
+for(const phase of ['native_catalog_prepared','native_catalog_published','native_catalog_receipt_synced'])test(`interruption at ${phase} startup reenters the same request and finishes its exact file`,async t=>{
   const f=await nativeCatalogInstall(t),request={root:f.root,requestId:randomUUID(),providerId:'approved'}
   await assert.rejects(prepareNativePiCatalog(request,{checkpoint:async at=>{if(at===phase)throw Error('synthetic interruption')}}),{code:'deployment_operation_failed'})
   assert.ok(await fs.stat(path.join(f.manager.lifecycleDirectory,nativeCatalogPendingName)))
-  let starts=0
-  await assert.rejects(runSelectedProgram(f.root,{createTestRuntime:async()=>{starts++;return{}}}),{code:'deployment_pi_catalog_recovery_required'})
-  const direct=new ForegroundHost({root:f.root,createTestRuntime:async()=>{starts++;return{}}})
-  await assert.rejects(direct.start(),{code:'host_pi_catalog_recovery_required'})
-  assert.equal(starts,0)
-  const nextProfile=path.join(f.base,'different-profile');await fs.mkdir(nextProfile)
-  const profileArgs=['prepare-profile','--root',f.root,'--request-id',randomUUID(),'--profile',nextProfile,
-    ...['configuration','lifecycle','continuation','attempts'].flatMap(name=>[`--${name}-sha256`,'0'.repeat(64)])]
-  await assert.rejects(programDeploymentMain(profileArgs),{code:'deployment_pi_catalog_recovery_required'})
-  assert.equal((await prepareNativePiCatalog(request)).state,'prepared_native_catalog')
+  assert.equal((await runAndObserve(f.root)).attention,'runtime_input_missing')
   await assert.rejects(fs.stat(path.join(f.manager.lifecycleDirectory,nativeCatalogPendingName)),{code:'ENOENT'})
   await unchanged(f)
 })
@@ -62,7 +66,7 @@ test('a concurrent settings edit is retained; pending preparation cannot silentl
   await assert.rejects(prepareNativePiCatalog(request,{checkpoint:async at=>{if(at==='native_catalog_prepared')await fs.writeFile(file,edit)}}),{code:'catalog_native_preparation_changed'})
   await assert.rejects(prepareNativePiCatalog(request),{code:'catalog_native_recovery_required'})
   assert.equal(await fs.readFile(file,'utf8'),edit)
-  await assert.rejects(runSelectedProgram(f.root),{code:'deployment_pi_catalog_recovery_required'})
+  assert.equal((await runAndObserve(f.root)).attention,'host_pi_catalog_recovery_required')
 })
 test('live host lease and unknown original work block preparation without launching/replaying or touching the profile',async t=>{
   const f=await nativeCatalogInstall(t),request={root:f.root,requestId:randomUUID(),providerId:'approved'}
@@ -84,7 +88,7 @@ test('unsupported atomic publication leaves a blocking journal and never falls b
   await assert.rejects(publishNativeCatalogReference({lifecycleDirectory:f.manager.lifecycleDirectory,plan,record:{requestId:randomUUID()},assertUnchanged:async()=>{},linkFile:async()=>{throw Object.assign(Error('synthetic unsupported primitive'),{code:'ENOTSUP'})}}),{code:'catalog_native_atomic_publication_unavailable'})
   await assert.rejects(fs.stat(plan.file),{code:'ENOENT'})
   assert.ok(await fs.stat(path.join(f.manager.lifecycleDirectory,nativeCatalogPendingName)))
-  await assert.rejects(runSelectedProgram(f.root),{code:'deployment_pi_catalog_recovery_required'});await unchanged(f)
+  assert.equal((await runAndObserve(f.root)).attention,'host_pi_catalog_recovery_required');await unchanged(f)
 })
 test('an existing extension-root entry or user disable filter is preserved and requires explicit review',async t=>{
   const f=await nativeCatalogInstall(t),directory=path.join(f.config.piConfigDir,'extensions')

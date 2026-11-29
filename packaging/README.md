@@ -154,7 +154,7 @@ transfer.json. Explicit IPs are tried in order; only TCP connection failure fall
 back to the original authority's IPv6. Certificate/auth failures never select
 another route. An invalid policy or conflicting proxy fails visibly.
 
-This candidate pins producer d25a7fcc4ad05ae43a5c42d3c7e79cfb99535d91, plugin
+This candidate pins producer 15f40f94b5e369be1fe63c355205cc3ff3c943c4, plugin
 0.10.1. It retains explicit future result filenames such as `result.png`;
 Server declarations must follow installation of a compatible producer. It does
 not automatically repair, rename, regenerate or upload a completed result with an old declaration.
@@ -173,7 +173,7 @@ Do not present
 this new build as an automatic upgrade of a running old plugin.
 
 The additive `receipt-binding -delivery ID` command reads the original local
-receipt binding without credentials, source bytes, feedback or HTTP. It is not
+receipt binding without credentials, source bytes or HTTP. It is not
 delivery proof. The 890/0813 package is retained as a recorded historical pair;
 new staging stays pinned and ordinary cross-producer selection remains blocked.
 CI checks the actual packaged EXE using a hash-pinned test-only Go overlay of
@@ -194,12 +194,7 @@ large retained states: cross-producer program update/rollback stays blocked,
 never deletes state or switches an active external plugin to make rollback fit.
 The fixed-source native tests and packaged EXE metadata check do not replace the
 outstanding production-EXE positive TLS gate or PC/NAS acceptance.
-The pinned producer derives `feedback_status:not_applicable` only from a durable
-download. The consumer accepts that explicit value without inferring delivery;
-it retains all lifecycle, exit, association and reference checks. Outbound
-missing/foreign context or real feedback write failures still report
-`unavailable` and suspend advancement; old missing/empty feedback is unknown.
-No context is fabricated and no stored task, queue, configuration or binding is
+No stored task, queue, configuration or binding is
 migrated. The source test dispatcher exercises positive HTTPS/NTFS inbound
 restarts with test-only CA injection; this is separate from the packaged EXE's
 system-trust gate, which remains unpassed.
@@ -237,19 +232,7 @@ startup is registered. `deploy recover --root DIR` reconciles an interrupted
 transaction, retaining its selected version, incomplete copies and unknown files.
 `deploy status --root DIR` reports the retained inventory.
 
-Running/draining hosts, attention, changed/unknown history and external lock/marker
-evidence defer switching. Attempt records are **unreconciled**, not declared active
-or deleted. A native endpoint may retain unchanged historical attempts across a
-compatible program-only switch when the existing infrastructure-recovery record
-binds their exact bytes and the unchanged endpoint/runtime configuration. It also
-requires the normal stopped status (or that same run's explicitly rechecked
-running/null-attention record and exact original backup), verified ordinary session checkpoint, original
-process absence and current trusted Windows file ownership through the existing
-native recheck. It starts/stops no component, moves no execution and does not
-complete or replay an unknown task. Missing/changed recovery evidence remains
-`task_handoff_unverified`; an unverified handoff or owner observation cannot enable
-this path. No HTTP identity, file credential or local JSON declaration is added
-as a stop/upgrade permit. Selection output explicitly says
+A compatible program switch retains original attempts, verifies the ordinary session, file ownership and native process absence. Selection reports
 `taskHistory:preserved_unreconciled`, `businessReplayed:false`, `stopAuthority:false`.
 The first configuration/lifecycle/attempt/session evidence is frozen through
 both selection checks and fsync-to-rename publication; native absence is rechecked
@@ -263,15 +246,7 @@ automatic rollback follows a startup failure. Ordinary shell checkpoints and all
 original data are retained. Keep old packages; no cleanup or uninstall is added.
 Native-mode selection refuses older candidates without
 `native_runtime_project_root`, including `41ddb9be`, so rollback cannot silently
-restore the previous home mapping. A journal rechecked from `running` additionally
-requires `native_running_recovery` on the target; this prevents rollback to an
-older reader, including ba63f47, that cannot load that prior-state record. This
-capability is build metadata, not a user configuration or permission flag.
-For a controlled stop retaining the original observation attention, the reviewed
-offline recheck records that truthful stopped/attention pair and requires
-`native_stopped_observation_recovery` on the selected target. It retains the exact
-original journal/status and repeats the existing absence and history checks;
-there is no automatic stop, task replay or older-reader rollback.
+restore the previous home mapping.
 Switching requires the same verified stopped ownership and history preservation
 or task handoff as other program updates. No existing attempt's WorkDir,
 configuration root, receipt or unknown result is rewritten by this correction.

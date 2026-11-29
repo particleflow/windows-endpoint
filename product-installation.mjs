@@ -3,7 +3,7 @@
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { validateConfig, programPaths, catalog, isNativeRuntimeConfig } from './endpoint.mjs'
+import { validateConfig, programPaths, digest, catalog, isNativeRuntimeConfig } from './endpoint.mjs'
 import { verifyCandidate } from './candidate.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 import { setupEndpoint } from './setup.mjs'
@@ -32,7 +32,7 @@ export async function programDependencies(config, { inspect = inspectPrograms } 
     catch (e) { if (!['ENOENT','ENOTDIR'].includes(e.code)) { presence = 'unavailable'; error ||= 'installation_input_unavailable' } }
     const source = id === 'connector' ? { source: catalog.nativeRuntime.source, method: 'included_in_verified_endpoint_package' } : catalog.installationSources[id]
     components.push({ id, path: file, state: observed ? 'verified_existing_installation' : presence,
-      version: observed?.versions[id] ?? null, sha256: observed?.hashes[id] ?? null, ...source,
+      version: observed?.versions[id] ?? null, sha256: observed ? await digest(file) : null, ...source,
       installExecuted: false, owner: id === 'connector' ? 'endpoint_package' : 'existing_official_installation' })
   }
   return { schema: 1, state: observed ? 'programs_verified' : 'dependencies_unverified', error, components,
@@ -95,7 +95,6 @@ export async function installProduct(options, { setup = setupEndpoint, dependenc
       demand(before === null ? prior.phase === 'prepared' && prior.previous_sha256 === null :
         [prior.launcher_sha256, prior.phase === 'prepared' ? prior.previous_sha256 : null].includes(hash(before)), 'installation_entry_changed')
     }
-    prerequisites.observed?.assertUnchanged()
     const next = { schema: 1, owner: config.deviceId, protocol: 1, phase: 'prepared', source_manifest: manifestSha256,
       launcher_sha256: desiredHash, previous_sha256: before === null ? null : hash(before),
       dependencies: publicDependencies(prerequisites), authority: 'observed_inventory_not_configuration_or_stop_permission' }

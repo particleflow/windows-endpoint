@@ -7,7 +7,7 @@ function requireContract(condition, code = 'transfer_lifecycle_contract_invalid'
 }
 
 function object(raw) {
-  requireContract(typeof raw === 'string' && Buffer.byteLength(raw) <= 16384, 'transfer_summary_output_invalid')
+  requireContract(typeof raw === 'string', 'transfer_summary_output_invalid')
   let value
   try { value = JSON.parse(raw) } catch { throw new TransferContractError('transfer_summary_output_invalid') }
   requireContract(value !== null && typeof value === 'object' && !Array.isArray(value))
@@ -57,10 +57,10 @@ export function parseAdvanceDecision(raw, now = Date.now()) {
   const value = object(raw)
   const result = decision(value, now)
   const required = ['schema', 'state', 'next_due_at', 'error_class', 'delivery_id', 'phase', 'offset', 'admitted', 'associated']
-  const optional = ['feedback_status', 'source_collection', 'payload_state', 'association_state', 'error_code', 'reference', 'registered']
+  const optional = ['source_collection', 'payload_state', 'association_state', 'error_code', 'reference', 'registered']
   requireContract(required.every(k => Object.hasOwn(value, k)) && Object.keys(value).every(k => [...required, ...optional].includes(k)))
   for (const k of ['delivery_id', 'phase', ...optional.filter(k => !['reference', 'registered'].includes(k))]) {
-    if (Object.hasOwn(value, k)) requireContract(typeof value[k] === 'string' && value[k].length <= 256 && !/[\x00-\x1f]/.test(value[k]))
+    if (Object.hasOwn(value, k)) requireContract(typeof value[k] === 'string' && !/[\x00-\x1f]/.test(value[k]))
   }
   requireContract(Number.isSafeInteger(value.offset) && value.offset >= 0 && typeof value.admitted === 'boolean' && typeof value.associated === 'boolean')
   // Plugin 0.9 adds metadata registration; older envelopes omit the field.
@@ -70,18 +70,13 @@ export function parseAdvanceDecision(raw, now = Date.now()) {
     const ref = value.reference
     requireContract(ref && typeof ref === 'object' && !Array.isArray(ref))
     requireContract(Object.keys(ref).sort().join(',') === 'bot_id,content_hash,delivery_id,mime,operation_id,size_bytes')
-    for (const k of ['bot_id', 'delivery_id', 'operation_id', 'mime']) requireContract(typeof ref[k] === 'string' && ref[k].length > 0 && ref[k].length <= 256 && !/[\x00-\x1f]/.test(ref[k]))
+    for (const k of ['bot_id', 'delivery_id', 'operation_id', 'mime']) requireContract(typeof ref[k] === 'string' && ref[k].length > 0 && !/[\x00-\x1f]/.test(ref[k]))
     requireContract(ref.delivery_id === value.delivery_id && /^[a-f0-9]{64}$/.test(ref.content_hash) && Number.isSafeInteger(ref.size_bytes) && ref.size_bytes >= 0)
   }
-  requireContract(Object.hasOwn(value, 'feedback_status') && value.feedback_status !== '', 'transfer_feedback_unknown')
-  // Producer 0.10.1 derives not_applicable only from a durable download's
-  // direction. It bypasses this outbound advisory gate, never other checks.
-  requireContract(['recorded', 'not_applicable', 'unavailable'].includes(value.feedback_status))
-  requireContract(value.feedback_status !== 'unavailable', 'transfer_feedback_unavailable')
   return result
 }
 
-// Fixed 62d27ed CLI capability, not a general lifecycle/feedback envelope.
+// Fixed 62d27ed CLI capability, not a general lifecycle envelope.
 // Its idle means no due retained upload, never an empty or healthy full queue.
 export function parseSnapshotAdvance(raw, status) {
   const value = object(raw)
@@ -95,7 +90,7 @@ export function parseSnapshotAdvance(raw, status) {
   const optional = ['payload_state', 'association_state', 'error_code', 'reference', 'error_class']
   requireContract(required.every(k => Object.hasOwn(value, k)) && Object.keys(value).every(k => [...required, ...optional].includes(k)))
   for (const k of ['delivery_id', 'phase', 'payload_state', 'association_state', 'error_code']) {
-    if (Object.hasOwn(value, k)) requireContract(typeof value[k] === 'string' && value[k].length <= 256 && !/[\x00-\x1f]/.test(value[k]))
+    if (Object.hasOwn(value, k)) requireContract(typeof value[k] === 'string' && !/[\x00-\x1f]/.test(value[k]))
   }
   requireContract(Number.isSafeInteger(value.offset) && value.offset >= 0 && ['admitted', 'registered', 'associated'].every(k => typeof value[k] === 'boolean'))
   if (status !== 0) {
@@ -107,7 +102,7 @@ export function parseSnapshotAdvance(raw, status) {
   if (Object.hasOwn(value, 'reference')) {
     const ref = value.reference
     requireContract(ref && typeof ref === 'object' && !Array.isArray(ref) && Object.keys(ref).sort().join(',') === 'bot_id,content_hash,delivery_id,mime,operation_id,size_bytes')
-    for (const k of ['bot_id', 'delivery_id', 'operation_id', 'mime']) requireContract(typeof ref[k] === 'string' && ref[k].length > 0 && ref[k].length <= 256 && !/[\x00-\x1f]/.test(ref[k]))
+    for (const k of ['bot_id', 'delivery_id', 'operation_id', 'mime']) requireContract(typeof ref[k] === 'string' && ref[k].length > 0 && !/[\x00-\x1f]/.test(ref[k]))
     requireContract(ref.delivery_id === value.delivery_id && /^[a-f0-9]{64}$/.test(ref.content_hash) && Number.isSafeInteger(ref.size_bytes) && ref.size_bytes >= 0)
   }
   return Object.freeze({ state: 'advanced', advance_scope: value.advance_scope })

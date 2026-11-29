@@ -8,7 +8,7 @@ the evidence checks and bounded driver; they are not positive TLS acceptance.
 ## Current source and recorded prior candidate
 
 Current source pins published producer
-`8a1b30a69eed7b64f006e9e86c2ea73a1c15b64f`. Use its new exact-head CI
+`15f40f94b5e369be1fe63c355205cc3ff3c943c4`. Use its new exact-head CI
 candidate summary's manifest hash; do not mix it with an old candidate capture.
 The prior already-built candidate remains recorded separately, from source
 `890131d277e8d44301d4b4304f3054b761a4b38b`, run
@@ -26,6 +26,12 @@ The candidate remains a pinned program build. The Explicit job failed at
 the explicit unfulfilled-acceptance throw, before the following trusted-TLS
 step. That is not an observed TLS handshake failure. The Windows delivery job's
 cancellation cause remains unknown; passing tests do not identify its actor.
+
+The packaging workflow uses the packaged transfer CLI to register a result
+with a nested source reference and upload it to the repository's fixture NAS
+over HTTP. The fixture verifies commit and reconciliation after a lost commit
+reply. Positive HTTPS acceptance remains unresolved, and its workflow step
+still fails explicitly.
 
 The d25 source and its b2 candidate remain historical evidence for receipt
 export. The current pin retains those CLI/receipt/recovery sources and the
@@ -73,10 +79,11 @@ Required non-secret references:
   be valid; this tool neither writes nor prints them. A current old-57/0894
   configuration cannot be silently retargeted to 0813 by this command.
 - Original single-file `deliverymeta.Closed` JSON: version, task identity
-  (operation/bot/user/session/target/run/attempt/generation/root hash), explicit
-  artifact basename/MIME, closed flag, SHA256 and byte count. The artifact must
-  still be present unchanged under the configured source root. For a multi-file
-  original plan, use its existing per-file closed declaration.
+  (operation/bot/user/session/target/run/attempt/generation/root hash), artifact
+  reference and MIME, closed flag, SHA256 and byte count. The reference is a
+  `/`-separated path relative to the configured task root. The artifact must
+  still be present unchanged at that path. For a multi-file original plan, use
+  its existing per-file closed declaration.
 - A new local evidence output filename. Existing evidence is never overwritten.
 
 The selected delivery must already be registered/admitted, phase `queued`,
@@ -104,13 +111,15 @@ pair. The actual EXE resolves existing credentials and uses its production TLS
 certificate and hostname checks. There is no CA, token, endpoint, HTTP client or
 verification-bypass argument. It retains the existing LAN/IPv6 policy file.
 
-Commands are only `inspect -delivery ORIGINAL_ID`, up to 16 successful finite
-`advance -delivery ORIGINAL_ID` steps, and final inspect, under a 120-second total
-deadline. This small acceptance bound is not a product file/count limit. There
-is no collect, enqueue, recovery, global queue advance, task execution or failure
-retry. Error/backoff, no progress, unknown outcome, timeout or the step bound
-stops the capture. `inspect` can publish the existing advisory feedback; it is
-not described as a server-side read-only operation.
+The acceptance tool invokes only `inspect`, `advance` and `receipt-binding`.
+Upload capture runs `inspect -delivery ORIGINAL_ID`, up to 16 successful finite
+`advance -delivery ORIGINAL_ID` steps, and a final inspect, under a 120-second
+total deadline. This small acceptance bound is not a product file/count limit.
+Error/backoff, no progress, unknown outcome, timeout or the step bound stops the
+capture. The tool makes no server-side read-only guarantee for `inspect`.
+The server registers closed artifacts by invoking the upload program directly
+through the authorized execution flow. The endpoint host never invokes the
+registration action.
 
 A failed run retains bounded sanitized status evidence when the output file can
 be written. An empty/unwritable evidence file or interrupted process leaves an
@@ -127,7 +136,7 @@ Use the existing authorized owner to obtain:
 1. Prefer `local_receipt_capture`: the output of the `receipt` command below,
    using the native read-only `receipt-binding` capability. This exports only
    the original queue record's receipt binding; it performs no server GET and
-   never creates a receipt, repairs a journal or publishes feedback.
+   never creates a receipt or repairs a journal.
    For an already available authorized owner export, the previous
    `recovery_request` input also remains supported: the unchanged output of internal
    `Service.PrepareProducerResultRecovery` for this original operation/file,
@@ -161,7 +170,7 @@ No credential or Authorization header belongs in this wrapper.
 ### Minimal native receipt export
 
 0813 has no existing public receipt-ID export. Ordinary `inspect` opens the queue
-writable and can publish feedback; `recover-result` is not a substitute read.
+writable; `recover-result` is not a substitute read.
 The source companion adds only `-action receipt-binding -delivery ORIGINAL_ID`
 to the existing transferqueue host, plus `ReadReceiptBinding` and focused tests.
 It reuses `openHerdrQueue(..., true)` and `Inspect` on that read-only queue,
@@ -169,7 +178,7 @@ including existing checksum/checkpoint/release/history readers and OS locks.
 Read-only mode opens only existing lock/locator/journal/history files; it never
 initializes, migrates, truncates, syncs or reclaims them. No private queue parsing
 is added to JavaScript. The reader does not load `device.credential`, open source
-bytes, call HTTP, publish feedback, perform recovery or record NAS ready proof.
+bytes, call HTTP, perform recovery or record NAS ready proof.
 
 Receipt source is the validated original record's `Job.ReceiptID`, retained
 through existing terminal history. It is bound to the original task, exact

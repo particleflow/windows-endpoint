@@ -44,26 +44,14 @@ async function reportEvidence(phase) {
     process.stdout.write(JSON.stringify({ nativePiEvidence: phase, model: model.snapshot(), http: model.diagnostics(), files: evidence }) + '\n')
     if (phase === 'before_cleanup' && pane) {
       try {
-        const output = driver.command(driver.herdr, ['--session', config.session, 'pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', '30'], 3000)
+        const output = command(['--session', config.session, 'pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', '30'], 3000)
         process.stdout.write(JSON.stringify({ nativePiPane: phase, excerpt: diagnosticText(output, diagnosticRoots) }) + '\n')
       } catch (error) { process.stdout.write(JSON.stringify({ nativePiPane: phase, error: error.code || error.name }) + '\n') }
     }
   } catch (error) { reportFailure('diagnostics', error) }
 }
 const reportFailure = (phase, error) => process.stdout.write(JSON.stringify({ nativePiFailure: phase, code: error.code || error.name, helper: error.helper || null }) + '\n')
-const ownedRequest = driver.ownedHostRequest.bind(driver)
-driver.ownedHostRequest = async action => {
-  const started = Date.now()
-  process.stdout.write(JSON.stringify({ nativePiOwnedRequest: action, state: 'started' }) + '\n')
-  try {
-    const response = await ownedRequest(action)
-    process.stdout.write(JSON.stringify({ nativePiOwnedRequest: action, state: 'passed', elapsedMs: Date.now() - started }) + '\n')
-    return response
-  } catch (error) {
-    process.stdout.write(JSON.stringify({ nativePiOwnedRequest: action, state: 'failed', elapsedMs: Date.now() - started, code: error.code, helper: error.helper || null }) + '\n')
-    throw error
-  }
-}
+const command = (args, timeout = 10000) => execFileSync(driver.herdr, args, { cwd: config.sourceRoot, env: driver.env, encoding: 'utf8', timeout, windowsHide: true })
 try {
   await fs.writeFile(path.join(config.piConfigDir, 'models.json'), JSON.stringify(model.models))
   await fs.writeFile(path.join(config.piConfigDir, 'auth.json'), '{}')
@@ -76,7 +64,7 @@ try {
   stage = 'herdr_start'; await driver.start('herdr')
   stage = 'herdr_ready'; await driver.waitReady('herdr')
   stage = 'workspace_create'
-  const created = JSON.parse(driver.command(driver.herdr, ['--session', config.session, 'workspace', 'create', '--cwd', config.sourceRoot])).result
+  const created = JSON.parse(command(['--session', config.session, 'workspace', 'create', '--cwd', config.sourceRoot])).result
   pane = created.root_pane.pane_id
   // Herdr pane.run acknowledges queued terminal input, not shell readiness.
   // The failed fixture showed the command on the prompt but no wrapper launch.
@@ -86,14 +74,14 @@ try {
   stage = 'pi_shell_ready'
   let shellReady = false
   while (Date.now() < waitingDeadline) {
-    const output = driver.command(driver.herdr, ['--session', config.session, 'pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', '5'], Math.min(3000, Math.max(1, waitingDeadline - Date.now())))
+    const output = command(['--session', config.session, 'pane', 'read', pane, '--source', 'recent-unwrapped', '--lines', '5'], Math.min(3000, Math.max(1, waitingDeadline - Date.now())))
     if (isFreshPiShellPrompt(output, config.sourceRoot)) { shellReady = true; break }
     await delay(100)
   }
   assert.ok(shellReady, 'Fresh fixture shell must be ready before submitting the Pi command once')
   process.stdout.write(JSON.stringify({ nativePiShellReady: true, remainingStartBudgetMs: Math.max(0, waitingDeadline - Date.now()) }) + '\n')
   stage = 'pi_invoke'
-  driver.command(driver.herdr, ['--session', config.session, 'pane', 'run', pane, 'node run-pi.cjs'])
+  command(['--session', config.session, 'pane', 'run', pane, 'node run-pi.cjs'])
   stage = 'pi_wait_for_model'
   while (model.snapshot().requests !== 2 && Date.now() < waitingDeadline) await delay(100)
   assert.deepEqual(model.snapshot(), { requests: 2, offeredWrites: 1 }, 'Real Pi must reach its unfinished model response')
@@ -101,16 +89,16 @@ try {
   stage = 'active_update_refusal'
   await assert.rejects(fs.access(path.join(config.sourceRoot, 'exit.json')), { code: 'ENOENT' })
   assert.equal(await fs.readFile(path.join(config.sourceRoot, fixtureFile), 'utf8'), fixtureBytes)
-  const generation = await driver.ownedGeneration()
-  const beforeUpdate = JSON.parse(driver.command(driver.herdr, ['--session', config.session, 'api', 'snapshot'])).result.snapshot
+  const generation = await fs.readFile(driver.marker, 'utf8')
+  const beforeUpdate = JSON.parse(command(['--session', config.session, 'api', 'snapshot'])).result.snapshot
   const activePane = beforeUpdate.panes.find(p => p.pane_id === pane)
   assert.ok(activePane?.terminal_id)
   const update = spawnSync(programs.node, [fileURLToPath(new URL('../endpoint.mjs', import.meta.url)), 'update'], { env: driver.env, encoding: 'utf8', timeout: 10000, maxBuffer: 16384, windowsHide: true })
   assert.equal(update.status, 2)
   assert.equal(JSON.parse(update.stderr).error, 'unknown_command')
-  assert.equal(await driver.ownedGeneration(), generation)
-  assert.equal((await driver.ownedHostRequest('ping')).type, 'pong')
-  const afterUpdate = JSON.parse(driver.command(driver.herdr, ['--session', config.session, 'api', 'snapshot'])).result.snapshot
+  assert.equal(await fs.readFile(driver.marker, 'utf8'), generation)
+  assert.equal((await driver.ownedHostStatus()).running, true)
+  const afterUpdate = JSON.parse(command(['--session', config.session, 'api', 'snapshot'])).result.snapshot
   const samePane = afterUpdate.panes.find(p => p.pane_id === pane)
   assert.equal(samePane?.terminal_id, activePane.terminal_id)
   await assert.rejects(fs.access(path.join(config.sourceRoot, 'exit.json')), { code: 'ENOENT' })
@@ -142,7 +130,7 @@ try {
   // A fresh CLI observation and producer read reuse the recorded native result.
   // This is not a connector reconnect or a claim of task/receipt reconciliation.
   stage = 'repeated_observation'
-  const snapshot = JSON.parse(driver.command(driver.herdr, ['--session', config.session, 'api', 'snapshot'])).result.snapshot
+  const snapshot = JSON.parse(command(['--session', config.session, 'api', 'snapshot'])).result.snapshot
   assert.ok(snapshot.panes.some(p => p.pane_id === pane))
   assert.deepEqual(summarize(path.join(config.sourceRoot, 'stdout.jsonl'), expected, exited.status), result)
   assert.equal(await fs.readFile(path.join(sessions, history[0]), 'utf8'), saved)

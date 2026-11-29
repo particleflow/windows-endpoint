@@ -2,13 +2,14 @@
 // No service registration, credential write, component install or process start.
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { validateConfig, validateDirectory, configure, isNativeRuntimeConfig, isWindowsUNCWorkspacePath, catalog } from './endpoint.mjs'
 import { verifyCandidate } from './candidate.mjs'
 import { deploymentLayout, hostReferenceLayout, installedProgramReferences } from './deployment.mjs'
 import { programDeploymentMain } from './program-deployment.mjs'
 import { installedDoctor } from './installed.mjs'
 import { validateRuntimeRequest } from './runtime.mjs'
-import { acquireLeases, leaseKeys } from './lifecycle.mjs'
+import { acquireLeases, leaseKey, leaseKeys } from './lifecycle.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 
 export class SetupError extends Error {
@@ -30,6 +31,21 @@ async function match(file, expected) {
 async function directory(file) {
   try { await fs.mkdir(file) } catch (error) { if (error.code !== 'EEXIST') throw error }
   await validateDirectory(file)
+}
+// The managed Pi profile belongs to this endpoint. Merge only the project trust
+// default; every other key stays and an up-to-date file keeps its exact bytes.
+async function writeProjectTrust(io, config) {
+  const file = path.join(config.piConfigDir, 'settings.json')
+  const raw = await optional(file)
+  const settings = raw === null ? {} : parse(raw.replace(/^\uFEFF/, ''))
+  const bytes = JSON.stringify({ ...settings, defaultProjectTrust: 'always' }, null, 2) + '\n'
+  if (bytes === raw) return
+  const temporary = path.join(path.dirname(file), `.settings-${randomUUID()}.tmp`)
+  try {
+    const handle = await io.open(temporary, 'wx', 0o600)
+    try { await handle.writeFile(bytes); await handle.sync() } finally { await handle.close() }
+    await io.rename(temporary, file)
+  } finally { await io.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
 }
 
 export async function setupEndpoint({ from, root, source, manifestSha256, transfer, browseSourceRoot = false, installProgramReferences = false }, {
@@ -74,7 +90,7 @@ export async function setupEndpoint({ from, root, source, manifestSha256, transf
   const stateDirectory = path.join(layout.data, 'endpoint')
   await directory(stateDirectory)
   let release
-  try { release = await acquireLeases([...leaseKeys(config), `host:${root}`, `deployment:${root}`], stateDirectory) }
+  try { release = await acquireLeases([...await leaseKeys(config), await leaseKey('host', root), await leaseKey('deployment', root)], stateDirectory) }
   catch (error) {
     if (error.code === 'endpoint_already_owned') return { state: 'deferred', reason: 'endpoint_owned', ready: false, activation: 'not_started' }
     throw error
@@ -94,6 +110,7 @@ export async function setupEndpoint({ from, root, source, manifestSha256, transf
       try { await handle.writeFile(`${JSON.stringify(request, null, 2)}\n`); await handle.sync() } finally { await handle.close() }
     }
     await checkpoint('runtime_request_saved')
+    await writeProjectTrust(io, config)
   } finally { await release() }
   // The existing install transaction reacquires the same ownership leases and
   // rechecks config bytes. A concurrent start defers installation, never stops it.

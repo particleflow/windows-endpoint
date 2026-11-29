@@ -49,7 +49,9 @@ there is no credential in the loader or transaction journal.
 The producer's original PI_CODING_AGENT_DIR remains authoritative. The loader
 also checks that the process uses its bound profile before any directory GET.
 Original settings.json, models.json, auth.json, ACLs and extension files are
-never replaced or rewritten. The older settings.extensions/namespaced binding
+never replaced or rewritten. Endpoint assembly is the separate exception: it
+merges only `defaultProjectTrust` into the managed profile's settings.json and
+keeps every other key. The older settings.extensions/namespaced binding
 from a5ad978 remains readable by startup; preparation refuses to add a second
 loader beside it. The earlier pure settings planner remains available for
 review but is not the ordinary product writer path.

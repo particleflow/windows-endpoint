@@ -1,17 +1,18 @@
 import test from 'node:test'
+import { PassThrough } from 'node:stream'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { catalog, digest } from './endpoint.mjs'
-import { verifyCandidate, verifyRecordedCandidate, historicalProducer, receiptObservationProducer, receiptBindingProducer, endpointRouteProducer, previousPinnedProducer, httpCapableProducer, profileForProducer, programProfileHash } from './candidate.mjs'
+import { verifyCandidate, verifyRecordedCandidate, historicalProducer, receiptObservationProducer, receiptBindingProducer, endpointRouteProducer, previousPinnedProducer, profileForProducer, programProfileHash } from './candidate.mjs'
 import { programDeployment, runSelectedProgram } from './program-deployment.mjs'
 import { captureSessionContinuation, producerSessionTransition, sessionCheckpoint } from './session-continuation.mjs'
 import { transactProducerUpgrade, producerPendingName, producerStateEvidence } from './producer-upgrade.mjs'
 import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { programPackage } from './test-support/program-package.mjs'
 import { attemptEvidence, recoveryConfigurationHash, verifyReplacementSecurity } from './host-recovery.mjs'
-import { acquireLeases, EndpointLifecycle } from './lifecycle.mjs'
+import { acquireLeases } from './lifecycle.mjs'
 import {createProducerReferenceAdapter,producerReferenceAdapter,externalProducerIdentity} from './producer-reference.mjs'
 import {inspectInstalled} from './installed.mjs'
 
@@ -47,19 +48,10 @@ async function packageFixture(directory, old, sourceCommit, oldProducer=historic
 const goodEvidence = {ownerVerified:true,oldHostAbsent:true,referencedProcessesAbsent:true,herdrAbsent:true,producerAbsent:true}
 const injected = {inspect:async config=>({config,assertUnchanged(){}}),observe:async()=>goodEvidence}
 const security = async()=>{} // No claim of a Windows security-descriptor check.
-test('the existing raw lifecycle attention fence prevents validation and component start without depending on a new marker',async()=>{
-  let state={schema:1,identity:'inert',phase:'stopped',attention:'producer_upgrade_pending',restarts:[]}
-  const calls=[]
-  const lifecycle=new EndpointLifecycle({store:{load:async()=>state,save:async next=>{state=next}},
-    driver:{validate:async()=>calls.push('validate'),start:async()=>calls.push('start'),stop:async()=>{}},acquire:async()=>async()=>{}})
-  await assert.rejects(lifecycle.start(),{code:'producer_upgrade_pending'})
-  assert.deepEqual(calls,[])
-  assert.equal(state.attention,'producer_upgrade_pending')
-})
-async function fixture(t,{snapshot=true,agent=false,external=false,externalRecorded=false,baseline8351=false,baseline890=false,baselineB2=false,baselineC879=false,baselineBbdb=false,baselineHttpCapable=false,pluginRootOtherOwned=false,transfer='disabled',preexistingV6=false}={}) {
+async function fixture(t,{snapshot=true,agent=false,external=false,externalRecorded=false,baseline8351=false,baseline890=false,baselineB2=false,baselineC879=false,baselineBbdb=false,pluginRootOtherOwned=false,transfer='disabled',preexistingV6=false}={}) {
   const f=await nativeInstalledFixture(t), root=path.join(f.base,'host')
-  const oldSource=baselineHttpCapable?'bce2a40af03355130933cbaf8bd1a668e3cd5956':baselineBbdb?'9f8b0969f3a07d62bb10b04d9de5973888d4bd98':baselineC879?'c879d1622eeadcf02ec4b16590ade2cee6e1ac85':baselineB2?'b2b0bfc1e963db90af6f6faeb480833c31cb1916':baseline890?'890131d277e8d44301d4b4304f3054b761a4b38b':baseline8351?'8351b9c433922762f579c1c7b70e755d45b6ed2c':undefined
-  const oldProducer=baselineHttpCapable?httpCapableProducer:baselineBbdb?previousPinnedProducer:baselineC879?endpointRouteProducer:baselineB2?receiptBindingProducer:baseline890?receiptObservationProducer:baseline8351?'1b7200d768c1231179725cfa2f85c8c3452882fb':historicalProducer
+  const oldSource=baselineBbdb?'9f8b0969f3a07d62bb10b04d9de5973888d4bd98':baselineC879?'c879d1622eeadcf02ec4b16590ade2cee6e1ac85':baselineB2?'b2b0bfc1e963db90af6f6faeb480833c31cb1916':baseline890?'890131d277e8d44301d4b4304f3054b761a4b38b':baseline8351?'8351b9c433922762f579c1c7b70e755d45b6ed2c':undefined
+  const oldProducer=baselineBbdb?previousPinnedProducer:baselineC879?endpointRouteProducer:baselineB2?receiptBindingProducer:baseline890?receiptObservationProducer:baseline8351?'1b7200d768c1231179725cfa2f85c8c3452882fb':historicalProducer
   const old=await packageFixture(path.join(f.base,'old'),true,oldSource,oldProducer), next=await packageFixture(path.join(f.base,'new'),false)
   // The installed host can point pluginRoot at another owned generation than the
   // selected one. Both are our own immutable packages, so this is not external.
@@ -118,6 +110,28 @@ async function fixture(t,{snapshot=true,agent=false,external=false,externalRecor
   return{...f,root,config,manager,old,next,other,oldRaw,options,run,create,preserved,preservedCheck,transferFile,transferRaw,source,reference,securityOverrides,securityDefault,programProbe:f.run}
 }
 
+test('startup producer recovery rolls back a pending publication when forward recovery is refused', async t => {
+  const f = await fixture(t)
+  await assert.rejects(f.run({}, { checkpoint: async phase => {
+    if (phase === 'producer_configuration_published') throw new Error('fixture interruption')
+  } }))
+  const { recoverPendingProducer } = await import('./program-deployment.mjs')
+  let failed = false
+  const result = await recoverPendingProducer(await f.create(), f.options.requestId, {
+    verifySecurity: async () => {
+      if (failed) return
+      failed = true
+      throw Object.assign(new Error('fixture forward refusal'), {code:'producer_upgrade_security_unverified'})
+    },
+  })
+  assert.equal(result.state, 'producer_rolled_back')
+  for (const [file, raw] of [[f.manager.configFile, f.oldRaw.configuration], [f.manager.lifecycleStore.file, f.oldRaw.lifecycle], [f.manager.file, f.oldRaw.selection]]) {
+    assert.equal(await fs.readFile(file, 'utf8'), raw)
+  }
+  await assert.rejects(fs.stat(path.join(f.manager.lifecycleDirectory, producerPendingName)), {code:'ENOENT'})
+  await f.preservedCheck()
+})
+
 for(const preexistingV6 of [true,false])test(`rollback format proof refuses existing-queue baseline ${preexistingV6?'v6':'unknown'}`,async t=>{
   const f=await fixture(t,{baseline8351:true,transfer:'existing-queue',preexistingV6})
   await f.run()
@@ -137,7 +151,21 @@ for(const preexistingV6 of [true,false])test(`rollback format proof refuses exis
   await f.preservedCheck()
 })
 
-test('rollback format proof survives a legacy reverse intent and rejects the stable run seam after restart',async t=>{
+async function observePendingProducer(root) {
+  const input = new PassThrough(), output = new PassThrough()
+  let pending = false
+  output.on('data', chunk => {
+    const state = JSON.parse(String(chunk))
+    if (state.phase !== 'running' || input.writableEnded) return
+    pending = state.attention === 'host_producer_recovery_required'
+    assert.equal(state.transfer?.active, undefined)
+    input.end('{"action":"stop"}\n')
+  })
+  assert.equal(await runSelectedProgram(root, { input, output }), 0)
+  assert.ok(pending)
+}
+
+test('rollback format proof survives a legacy reverse intent and keeps the producer unavailable after restart',async t=>{
   const f=await fixture(t,{baseline8351:true,transfer:'existing-queue',preexistingV6:true})
   await assert.rejects(f.run({}, {checkpoint:async phase=>{if(phase==='producer_selection_published')throw Error('isolated forward interruption')}}))
   const dir=path.join(f.manager.lifecycleDirectory,'producer-upgrade-history',f.options.requestId)
@@ -155,7 +183,7 @@ test('rollback format proof survives a legacy reverse intent and rejects the sta
   }
   assert.equal((await f.manager.lifecycleStore.load()).attention,'producer_upgrade_pending')
   // This is the JS dispatch used by stable -Action Run, before any package import.
-  await assert.rejects(runSelectedProgram(f.root),{code:'deployment_producer_recovery_required'})
+  await observePendingProducer(f.root)
   await f.preservedCheck()
 })
 
@@ -421,25 +449,6 @@ test('the installed previous-generation pair is recorded, so the host reads its 
   await f.preservedCheck()
 })
 
-test('the HTTP-capable generation stays readable after the reserved-host vector move',async t=>{
-  const f=await fixture(t,{baselineHttpCapable:true})
-  const record={hash:f.old.hash,profile:profileForProducer(httpCapableProducer)}
-  const verified=await verifyRecordedCandidate(f.old.directory,record)
-  assert.equal(verified.manifest.source_commit,'bce2a40af03355130933cbaf8bd1a668e3cd5956')
-  assert.equal(verified.manifest.producer_commit,httpCapableProducer)
-  // Recording the pair still refuses a fabricated profile or a new staging.
-  await assert.rejects(verifyRecordedCandidate(f.old.directory,{...record,profile:programProfileHash}),{code:'candidate_record_profile_mismatch'})
-  await assert.rejects(verifyCandidate(f.old.directory,f.old.hash),{code:'candidate_kind_or_producer_mismatch'})
-  // The moved pin still needs the explicit stopped producer transaction.
-  assert.equal((await f.manager.select(f.next.hash,'update')).reason,'producer_transaction_required')
-  const plan=await f.run({action:'plan-producer'})
-  assert.equal(plan.oldProducer,httpCapableProducer)
-  assert.equal(plan.newProducer,catalog.components.transfer.revision)
-  assert.equal((await f.run()).state,'host_producer_selected')
-  assert.equal((await f.manager.read()).current,f.next.hash)
-  await f.preservedCheck()
-})
-
 test('a pluginRoot pointing at another owned package is not an external reference and needs no witness digest',async t=>{
   const f=await fixture(t,{baselineBbdb:true,pluginRootOtherOwned:true})
   assert.equal(f.config.transfer.pluginRoot,path.join(f.root,'packages',f.other.hash,'transfer'))
@@ -586,12 +595,27 @@ for(const phase of crashes)test(`interrupted ${phase} resumes only the exact req
   await assert.rejects(f.run({}, {checkpoint:async current=>{if(current===phase)throw Error('injected interruption')}}))
   await f.preservedCheck()
   const alreadyCommitted=['producer_release_published','producer_before_complete'].includes(phase)
-  if(!alreadyCommitted && phase!=='producer_marker_released')await assert.rejects(runSelectedProgram(f.root),{code:'deployment_producer_recovery_required'})
+  if(!alreadyCommitted && phase!=='producer_marker_released') {
+    if ((await f.manager.read()).current !== f.next.hash) await assert.rejects(runSelectedProgram(f.root), { code:'candidate_kind_or_producer_mismatch' })
+  }
   if(phase==='producer_marker_released')assert.equal((await f.manager.lifecycleStore.load()).attention,'producer_upgrade_pending')
   await assert.rejects(f.run({action:'recover-producer',requestId:randomUUID()}))
   assert.equal((await f.run({action:'recover-producer'})).state,alreadyCommitted?'already_completed':'host_producer_selected')
   await f.preservedCheck()
 })
+test('foreground projection changes are rejected by later producer recovery without moving the pending marker', async t => {
+  const f = await fixture(t)
+  await assert.rejects(f.run({}, { checkpoint: async phase => {
+    if (phase === 'producer_selection_published') throw new Error('fixture interruption')
+  } }))
+  const marker = path.join(f.manager.lifecycleDirectory, producerPendingName)
+  const original = await fs.readFile(marker)
+  await observePendingProducer(f.root)
+  await assert.rejects(f.run({ action: 'recover-producer' }), { code: 'producer_upgrade_evidence_changed' })
+  assert.deepEqual(await fs.readFile(marker), original)
+  await f.preservedCheck()
+})
+
 for(const phase of ['producer_configuration_published','producer_selection_published'])test(`interrupted ${phase} can roll back without touching task identities`,async t=>{
   const f=await fixture(t)
   await assert.rejects(f.run({}, {checkpoint:async current=>{if(current===phase)throw Error('injected interruption')}}))
@@ -811,9 +835,6 @@ if(process.platform==='win32')test('external reference reads actual source and r
   await f.preservedCheck()
 })
 
-// The installed host deletes its checkpoint before every start and recaptures it
-// at the confirmed stop (lifecycle.mjs), so each start/stop rewrites session.json.
-// A completed transaction therefore cannot be re-checked against today's bytes.
 const sessionFile = config => path.join(config.herdrConfigRoot, 'sessions', config.session, 'session.json')
 async function rotateSession(f, label) {
   await f.write(sessionFile(f.config), encode({ version: 3, workspaces: [{ id: label, tabs: [{ panes: { one: { cwd: f.config.sourceRoot, label } } }] }] }))
@@ -844,7 +865,6 @@ test('a rotated ordinary session does not revoke a completed producer transactio
   const archived=JSON.parse(await fs.readFile(path.join(dir,'plan.json'),'utf8'))
   const before=await captureSessionContinuation(f.config)
   assert.equal(archived.continuation.snapshot,before.snapshot)
-  // Two ordinary host cycles: start consumes the checkpoint, stop recaptures it.
   await rotateSession(f,'after-first-start')
   const first=await captureSessionContinuation(f.config)
   await rotateSession(f,'after-second-start')

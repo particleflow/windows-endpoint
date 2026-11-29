@@ -2,34 +2,31 @@ import { createHash, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { spawn, spawnSync, execFile } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { catalog, managedEnvironment, programPaths, transferLocations, isNativeRuntimeConfig, connectorConfigReference, requireNativeRuntime } from './endpoint.mjs'
 import { NativeRuntimeConnector } from './native-connector.mjs'
 import { handoffPayload, validHandoffRecord, handoffObservation } from './handoff.mjs'
-import { validSessionContinuation, captureSessionContinuation } from './session-continuation.mjs'
+import { validSessionContinuation } from './session-continuation.mjs'
 
+const execFileAsync = promisify(execFile)
+async function defaultKillTree(pid, timeout = 10000) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return
+  if (process.platform === 'win32') {
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe')
+    await execFileAsync(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout })
+    return
+  }
+  try { process.kill(pid, 'SIGKILL') } catch { /* Already exited. */ }
+}
 // Internal foreground lifecycle. No business dispatch, transfer implementation,
 // network service, OS startup registration, credential editing or second watchdog.
 export class LifecycleError extends Error {
   constructor(code) { super(code); this.code = code }
 }
 function demand(ok, code) { if (!ok) throw new LifecycleError(code) }
-// Preserve the existing journal's maximum history and Node's timer range.
-// These are representation bounds, not a replacement restart policy.
 const restartHistoryLimit = 100
-const timerDelayLimit = 2 ** 31 - 1
-export function validateRestartPolicy(value = {}) {
-  demand(value && typeof value === 'object' && !Array.isArray(value) &&
-    Object.keys(value).every(key => ['maxRestarts', 'windowMs', 'retryMs'].includes(key)), 'restart_policy_invalid')
-  const policy = { maxRestarts: 3, windowMs: 600000, retryMs: 1000, ...value }
-  demand(Number.isSafeInteger(policy.maxRestarts) && policy.maxRestarts >= 0 && policy.maxRestarts <= restartHistoryLimit &&
-    Number.isSafeInteger(policy.windowMs) && policy.windowMs > 0 && Number.isSafeInteger(policy.retryMs) && policy.retryMs > 0 &&
-    policy.retryMs <= Math.floor(timerDelayLimit / Math.max(1, policy.maxRestarts)), 'restart_policy_invalid')
-  return Object.freeze(policy)
-}
 function code(error) { return error instanceof LifecycleError ? error.code : 'lifecycle_operation_failed' }
 function connectorFailure(error) {
   return new LifecycleError(typeof error?.code === 'string' && /^(native_connector|connector)_[a-z_]+$/.test(error.code) ? error.code : 'connector_operation_failed')
@@ -40,19 +37,6 @@ async function readFile(file, limit = 262144) {
   return fs.readFile(file, 'utf8')
 }
 async function readJSON(file) { return JSON.parse(await readFile(file)) }
-export function connectorAttention(snapshot) {
-  if (['handshake_401', 'handshake_403'].includes(snapshot?.lastError)) return 'connector_authentication_required'
-  if (snapshot?.lastError === 'handshake_426') return 'connector_protocol_upgrade_required'
-  if (snapshot?.lastError === 'config_changed_restart_required') return 'connector_configuration_changed'
-  if (snapshot?.lastError === 'native_configuration_invalid') return 'connector_configuration_invalid'
-  if (snapshot?.lastError === 'native_tls_verification_failed') return 'connector_tls_verification_failed'
-  if (snapshot?.state === 'needs_attention') return 'connector_needs_attention'
-  // Official connector also stops when its credential file is removed.
-  // A published clean stop is not proof of an accidental process crash.
-  if (snapshot?.state === 'stopped') return 'connector_stopped_requires_attention'
-  return null
-}
-
 // Windows named pipes are used only as OS lifetime leases; no commands/data are
 // accepted. Their handles disappear on process death, without PID/file stealing.
 // Unix socket leases support development tests; stale Unix sockets fail closed.
@@ -64,7 +48,7 @@ export async function acquireLeases(keys, directory) {
       const address = process.platform === 'win32' ? `\\\\.\\pipe\\memoh-endpoint-${id}` : path.join(directory, `${id}.sock`)
       const handle = net.createServer({ pauseOnConnect: true }, socket => socket.destroy())
       await new Promise((resolve, reject) => {
-        handle.once('error', () => reject(new LifecycleError('endpoint_already_owned')))
+        handle.once('error', error => reject(error.code === 'EADDRINUSE' ? new LifecycleError('endpoint_already_owned') : error))
         handle.listen({ path: address, exclusive: true }, resolve)
       })
       handles.push(handle)
@@ -87,9 +71,10 @@ export class StateStore {
     return pending
   }
   async load() {
-    demand(path.isAbsolute(this.directory) && await fs.realpath(this.directory) === this.directory, 'canonical_state_root_required')
+    demand(path.isAbsolute(this.directory), 'canonical_state_root_required')
+    const directory = await fs.realpath(this.directory)
     let data, missing = false
-    try { data = await readJSON(this.file) } catch (e) { if (e.code !== 'ENOENT') throw new LifecycleError('lifecycle_state_unreadable'); missing = true }
+    try { data = await readJSON(path.join(directory, path.basename(this.file))) } catch (cause) { if (cause.code !== 'ENOENT') throw Object.assign(new LifecycleError('lifecycle_state_unreadable'), {cause}); missing = true }
     if (missing) return { schema: 1, identity: this.identity, phase: 'stopped', restarts: [], attention: null }
     demand(data && typeof data === 'object' && !Array.isArray(data), 'lifecycle_state_mismatch')
     demand([1, 2].includes(data.schema) && data.identity === this.identity && Array.isArray(data.restarts) && data.restarts.length <= restartHistoryLimit && data.restarts.every(t => Number.isSafeInteger(t) && t >= 0), 'lifecycle_state_mismatch')
@@ -111,7 +96,8 @@ export class StateStore {
     return data
   }
   save(data) {
-    const snapshot = structuredClone(data)
+    const { schema, identity, phase, attention, restarts, handoff, producerUpgrade, infrastructureRecovery, sessionContinuation } = data
+    const snapshot = Object.fromEntries(Object.entries({ schema, identity, phase, attention, restarts, handoff, producerUpgrade, infrastructureRecovery, sessionContinuation }).filter(([, value]) => value !== undefined))
     return this.serialize(async () => {
       const current = await this.load()
       // Ordinary lifecycle saves cannot erase or regress an ack written while
@@ -121,15 +107,7 @@ export class StateStore {
       await this.write(snapshot)
     })
   }
-  recheckObservation(expected, next) {
-    return this.serialize(async () => {
-      demand(expected.phase === 'needs_attention' && expected.attention === 'herdr_observation_unknown' && !expected.handoff &&
-        JSON.stringify(next) === JSON.stringify({ ...expected, phase: 'running', attention: null }), 'herdr_recheck_not_eligible')
-      demand(JSON.stringify(await this.load()) === JSON.stringify(expected), 'herdr_recheck_state_changed')
-      await this.write(next, expected)
-    })
-  }
-  async write(data, expected = null) {
+  async write(data) {
     // Existing journal and publication mechanism; no second task/request ledger.
     const raw = `${JSON.stringify(data)}\n`
     demand(Buffer.byteLength(raw) <= 262144, 'lifecycle_state_too_large')
@@ -137,13 +115,10 @@ export class StateStore {
     await this.checkpoint('before_write')
     const temporary = path.join(this.directory, `.lifecycle-${randomUUID()}.tmp`)
     const h = await this.io.open(temporary, 'wx')
-    try { await h.writeFile(raw); await h.sync() } finally { await h.close() }
-    await this.checkpoint('file_synced')
-    if (expected !== null && JSON.stringify(await this.load()) !== JSON.stringify(expected)) {
-      await this.io.unlink(temporary)
-      throw new LifecycleError('herdr_recheck_state_changed')
-    }
-    await this.io.rename(temporary, this.file)
+    try {
+      try { await h.writeFile(raw); await h.sync() } finally { await h.close() }
+      await this.checkpoint('file_synced'); await this.io.rename(temporary, this.file)
+    } catch (error) { await fs.unlink(temporary).catch(() => {}); throw error }
     await this.checkpoint('published')
   }
   async handoffStatus(requestId) {
@@ -184,11 +159,9 @@ export class StateStore {
 }
 
 export class NativeDriver {
-  constructor(config, { qualify, inheritedEnvironment = process.env, checkPrograms = null } = {}) {
+  constructor(config, { qualify, inheritedEnvironment = process.env, piCatalogEntry = null } = {}) {
     this.config = config
     this.qualify = qualify
-    this.checkPrograms = checkPrograms
-    this.herdrVersion = catalog.components.herdr.version
     // Environment is fully cleaned by the shared product function, not the plan
     // overlay. Extra environment injection is not exposed to product callers.
     this.env = managedEnvironment(config, inheritedEnvironment)
@@ -196,27 +169,24 @@ export class NativeDriver {
     this.previousChildren = new Map() // At most one previous owned generation per component, diagnostics only.
     const programs = programPaths(config)
     this.node = programs.node
+    for (const key of Object.keys(this.env)) {
+      if (/^MEMOH_PI_CATALOG_(NODE|ENTRY)$/i.test(key)) delete this.env[key]
+    }
+    if (piCatalogEntry) {
+      this.env.MEMOH_PI_CATALOG_NODE = this.node
+      this.env.MEMOH_PI_CATALOG_ENTRY = piCatalogEntry
+    }
     this.herdr = programs.herdr
     this.connector = programs.connector
     this.nativeConnector = isNativeRuntimeConfig(config) ? new NativeRuntimeConnector({ node: this.node, entry: this.connector,
       enrollmentFile: connectorConfigReference(config), cwd: config.sourceRoot, env: this.env,
       deviceId: config.deviceId, runtimeId: config.runtimeId, version: catalog.nativeRuntime.version }) : null
-    this.fingerprint = null
     this.marker = config.session === 'default' ? path.join(config.herdrConfigRoot, 'herdr.sock') : path.join(config.herdrConfigRoot, 'sessions', config.session, 'herdr.sock')
   }
   async validate(state) {
     requireNativeRuntime(this.config)
     demand(process.platform === 'win32' && process.arch === 'x64' && typeof this.qualify === 'function', 'qualified_windows_driver_required')
     demand(await this.qualify(state) === true, 'component_qualification_failed')
-    let credentials
-    try { credentials = await fs.lstat(connectorConfigReference(this.config)) }
-    catch (e) { throw new LifecycleError(e.code === 'ENOENT' ? 'connector_authentication_required' : 'connector_credentials_unreadable') }
-    demand(credentials.isFile() && !credentials.isSymbolicLink() && credentials.nlink === 1, 'connector_credentials_unreadable')
-    const host = await readFile(path.join(this.config.herdrConfigRoot, 'config.toml'))
-    const connector = await readFile(connectorConfigReference(this.config))
-    const sum = createHash('sha256').update(host).update('\0').update(connector).digest('hex')
-    demand(!this.fingerprint || this.fingerprint === sum, 'official_configuration_changed')
-    this.fingerprint = sum
   }
   diagnostics() {
     const project = (component, c) => c ? { component, pid: c.process.pid || null,
@@ -225,100 +195,66 @@ export class NativeDriver {
     const records = [...this.children].map(([component, c]) => ({ ...project(component, c), previousExit: project(component, this.previousChildren.get(component)) }))
     const native = this.nativeConnector?.diagnostics()
     if (native) records.push(native)
-    if (this.statusObservation) records.push(this.statusObservation)
     return records
   }
-  recordStatusFailure(outcome, result = {}) {
-    const stderr = String(result.stderr || '').slice(0, 4096)
-    const stderrClass = /permission\s*denied|access (?:is )?denied|os error 5\b|For an elevated server, use an administrator terminal\./i.test(stderr) ? 'permission_denied' :
-      /unexpected argument|unrecognized (?:option|argument)|unknown (?:option|argument)|bad option|invalid session/i.test(stderr) ? 'arguments_rejected' :
-      /connection refused|pipe.*(?:not found|busy)|server_not_running/i.test(stderr) ? 'endpoint_unavailable' : stderr ? 'unclassified' : 'absent'
-    this.statusObservation = { component: 'herdr_observation', outcome,
-      exitCode: Number.isInteger(result.code) ? result.code : null,
-      errorCode: ['ENOENT','EACCES','EPERM','ETIMEDOUT','ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(result.code) ? result.code : null,
-      signal: typeof result.signal === 'string' && /^SIG[A-Z]+$/.test(result.signal) ? result.signal : null,
-      stdoutBytes: Math.min(16385, Buffer.byteLength(String(result.stdout || ''))), stderrBytes: Math.min(16385, Buffer.byteLength(String(result.stderr || ''))), stderrClass }
-  }
-  statusFailure(outcome, result) {
-    this.recordStatusFailure(outcome, result)
-    return new LifecycleError(this.statusObservation.stderrClass === 'permission_denied' || ['EACCES','EPERM'].includes(result?.code) ? 'herdr_observation_permission_denied' : 'herdr_observation_unknown')
-  }
-  command(file, args, timeout = 10000) {
-    requireNativeRuntime(this.config)
-    this.checkPrograms?.()
-    const r = spawnSync(file, args, { env: this.env, cwd: this.config.sourceRoot, encoding: 'utf8', timeout, maxBuffer: 16384, windowsHide: true, shell: false })
-    if (file === this.herdr && args.join('\0') === ['--session', this.config.session, 'status', 'server', '--json'].join('\0') && (r.error || r.status !== 0)) {
-      throw this.statusFailure(r.error?.code === 'ETIMEDOUT' ? 'deadline' : r.error ? 'process_error' : 'nonzero_exit', { stdout: r.stdout, stderr: r.stderr, code: r.error?.code || r.status, signal: r.signal })
-    }
-    demand(!r.error && r.status === 0, 'official_command_failed')
-    return r.stdout
-  }
-  hostStatus() {
-    this.checkPrograms?.()
-    let value
-    try { value = JSON.parse(this.command(this.herdr, ['--session', this.config.session, 'status', 'server', '--json'], 3000)) }
-    catch (error) { if (error.code === 'herdr_observation_permission_denied') throw error; throw new LifecycleError('herdr_observation_unknown') }
-    demand(typeof value.running === 'boolean', 'herdr_observation_unknown')
-    return value
-  }
-  async observeHostStatus() {
-    requireNativeRuntime(this.config)
-    this.checkPrograms?.()
-    // A runtime observation must let the event loop record an owned child's
-    // exit while the status CLI is running. spawnSync in this path held that
-    // evidence back and converted a concurrent known crash into permanent
-    // herdr_observation_unknown attention before recovery could run.
-    let value, result
-    try {
-      result = await promisify(execFile)(this.herdr, ['--session', this.config.session, 'status', 'server', '--json'], {
-        env: this.env, cwd: this.config.sourceRoot, timeout: 3000, maxBuffer: 16384, windowsHide: true, shell: false,
+  pingHerdr(timeoutMs = 3000) {
+    const address = process.platform === 'win32' ? `\\\\.\\pipe\\${this.marker}` : this.marker
+    return new Promise((resolve, reject) => {
+      let settled = false, buffer = ''
+      const socket = net.createConnection(address)
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        socket.destroy()
+        fn(value)
+      }
+      const timer = setTimeout(() => finish(reject, new LifecycleError('herdr_observation_unknown')), timeoutMs)
+      socket.once('connect', () => {
+        socket.write('{"id":"endpoint-ping","method":"ping","params":{}}\n')
       })
-    } catch (error) {
-      throw this.statusFailure(error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output_limit' : error.killed ? 'deadline' : Number.isInteger(error.code) ? 'nonzero_exit' : 'process_error', error)
-    }
-    try { value = JSON.parse(result.stdout) }
-    catch { this.recordStatusFailure('invalid_json', { ...result, code: 0 }); throw new LifecycleError('herdr_observation_unknown') }
-    if (typeof value?.running !== 'boolean') { this.recordStatusFailure('invalid_shape', { ...result, code: 0 }); throw new LifecycleError('herdr_observation_unknown') }
-    this.statusObservation = null
-    return value
+      socket.on('data', chunk => {
+        buffer += chunk.toString('utf8')
+        const nl = buffer.indexOf('\n')
+        if (nl < 0) return
+        try {
+          const msg = JSON.parse(buffer.slice(0, nl))
+          const r = msg?.result
+          if (msg?.id !== 'endpoint-ping' || msg?.error || !r || typeof r.version !== 'string' || (r.type !== undefined && r.type !== 'pong')) {
+            finish(reject, new LifecycleError('herdr_observation_unknown')); return
+          }
+          const compatible = Number.isInteger(r.capabilities?.endpoint_protocol_generation) && r.capabilities.endpoint_protocol_generation >= 1
+          finish(resolve, { running: true, version: r.version, protocol: r.protocol, endpoint_compatible: compatible })
+        } catch {
+          finish(reject, new LifecycleError('herdr_observation_unknown'))
+        }
+      })
+      socket.once('error', error => {
+        if (['ENOENT', 'ECONNREFUSED'].includes(error?.code)) finish(resolve, { running: false })
+        else finish(reject, new LifecycleError('herdr_observation_unknown'))
+      })
+      socket.once('end', () => finish(reject, new LifecycleError('herdr_observation_unknown')))
+      socket.once('close', () => finish(reject, new LifecycleError('herdr_observation_unknown')))
+    })
   }
-  async ownedGeneration(capture = false) {
-    const c = this.children.get('herdr')
-    demand(this.alive('herdr'), 'herdr_owner_exited')
-    let marker
-    try { marker = await readFile(this.marker, 80) } catch { throw new LifecycleError('herdr_ownership_unverified') }
-    demand(/^\d+:\d+$/.test(marker) && marker.split(':')[0] === String(c.process.pid), 'herdr_owner_mismatch')
-    if (capture && !c.generation) c.generation = marker
-    demand(c.generation === marker, 'herdr_generation_changed')
-    return marker
-  }
-  async ownedHostRequest(action) {
-    requireNativeRuntime(this.config)
-    const generation = await this.ownedGeneration()
-    const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
-    const helper = fileURLToPath(new URL('./owned-herdr.ps1', import.meta.url))
-    let response
-    try {
-      const result = await promisify(execFile)(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', helper, '-MarkerPath', this.marker, '-Generation', generation, '-OwnerProcessId', String(this.children.get('herdr').process.pid), '-Action', action], { env: this.env, cwd: this.config.sourceRoot, timeout: 20000, maxBuffer: 16384, windowsHide: true, shell: false })
-      response = JSON.parse(result.stdout)
-    } catch (error) {
-      let reason
-      try { reason = JSON.parse(error.stdout).error } catch { /* Bounded diagnostics only. */ }
-      const failure = new LifecycleError(/^herdr_(owner_mismatch|generation_changed|ownership_unverified|request_(rejected|timeout|incomplete|oversized|failed))$/.test(reason) ? reason : 'herdr_ownership_unverified')
-      // Keep authority fail-closed, but retain bounded process evidence for a
-      // caller's diagnostics. Never attach command text, environment or output.
-      const stage = String(error.stderr || '').match(/(?:^|\n)owned_helper_stage=(bootstrap|module_loaded|compiled|pipe_connected|peer_verified)(?=\r?\n|$)/g)?.at(-1)?.trim().split('=')[1] || 'not_observed'
-      failure.helper = { outcome: error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output_limit' : error.killed ? 'deadline' : Number.isInteger(error.code) ? 'nonzero_exit' : 'process_error', exitCode: Number.isInteger(error.code) ? error.code : null, response: typeof reason === 'string' ? 'error_response' : error.stdout ? 'unrecognized_output' : 'absent', stage }
-      throw failure
-    }
-    demand(response.id === 'endpoint-owned' && response.result && !response.error, 'herdr_request_failed')
-    return response.result
-  }
+  async hostStatus() { return this.pingHerdr() }
   async ownedHostStatus() {
-    await this.ownedGeneration()
-    const status = await this.observeHostStatus() // read-only; generation checked on both sides
-    await this.ownedGeneration()
-    return status
+    demand(this.alive('herdr'), 'herdr_owner_exited')
+    return this.hostStatus()
+  }
+  async reclaimOrphanHerdr() {
+    try {
+      const marker = /^(\d+):(\d+)$/.exec((await readFile(this.marker)).trim())
+      const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+      const script = `$ErrorActionPreference='Stop'; $p=Get-Process -Id $env:ORPHAN_PID; try {
+        $null=$p.Handle; $w=Get-CimInstance Win32_Process -Filter ("ProcessId="+$p.Id)
+        $argsPattern='(?:^|\\s)--session\\s+'+[regex]::Escape($env:ORPHAN_SESSION)+'\\s+server(?:\\s|$)'
+        if (!$w.CreationDate -or $w.ExecutablePath -ne $env:ORPHAN_IMAGE -or $w.CommandLine -cnotmatch $argsPattern -or [DateTimeOffset]::new($w.CreationDate).ToUnixTimeMilliseconds() -gt [long]$env:ORPHAN_LATEST) {exit 1}
+        & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $p.Id /T /F; exit $LASTEXITCODE
+      } finally {$p.Dispose()}`
+      await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true,
+        env: { ...process.env, ORPHAN_PID: marker[1], ORPHAN_LATEST: String(BigInt(marker[2]) / 1000000n + 5000n), ORPHAN_IMAGE: this.herdr, ORPHAN_SESSION: this.config.session } })
+    } catch { throw new LifecycleError('existing_herdr_requires_handoff') }
   }
   // An error can mean a failed kill, not a failed spawn. Until exit is observed
   // an allocated child still owns its slot and must remain eligible for cleanup.
@@ -326,19 +262,16 @@ export class NativeDriver {
   confirmedExit(component) {
     if (component === 'connector' && this.nativeConnector) return this.nativeConnector.confirmedExit()
     const c = this.children.get(component)
-    // Only an exit event on the same retained child record after a verified
-    // generation qualifies. A kill request, spawn error or missing PID does not.
-    return Boolean(c && c.exitObserved === true && c.exited && !c.error && /^\d+:\d+$/.test(c.generation) && c.generation.split(':')[0] === String(c.process.pid))
+    return Boolean(c && c.exitObserved === true && c.exited && !c.error)
   }
   async start(component) {
     requireNativeRuntime(this.config)
-    this.checkPrograms?.()
     demand(!this.alive(component), 'component_already_owned')
     if (component === 'connector' && this.nativeConnector) {
       try { await this.nativeConnector.start(); return } catch (error) { throw connectorFailure(error) }
     }
     demand(component === 'herdr', 'component_unsupported')
-    demand(!this.hostStatus().running, 'existing_herdr_requires_handoff')
+    demand(!(await this.hostStatus()).running, 'existing_herdr_requires_handoff')
     const file = this.herdr
     const args = ['--session', this.config.session, 'server']
     const processHandle = spawn(file, args, { env: this.env, cwd: this.config.sourceRoot, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], shell: false })
@@ -358,91 +291,81 @@ export class NativeDriver {
     processHandle.stderr.on('data', chunk => { c.stderrBytes = Math.min(Number.MAX_SAFE_INTEGER, c.stderrBytes + chunk.length) })
     this.previousChildren.set(component, this.children.get(component)); this.children.set(component, c)
   }
-  async connectorStatus() { return this.nativeConnector?.status() ?? null }
-  async waitReady(component, timeout = 30000) {
-    const deadline = Date.now() + timeout
-    while (Date.now() < deadline) {
-      // A fast secure-loader/handshake failure may already have exited. Keep
-      // its classified reason instead of reducing it to process disappearance.
-      if (component === 'connector' && this.nativeConnector) {
-        const attention = connectorAttention(await this.connectorStatus())
-        demand(!attention, attention)
-      }
+  connectorStatus() { return this.nativeConnector?.status() ?? null }
+  async waitReady(component, checkpoint, onRecovery) {
+    let misses = 0
+    for (;;) {
+      await checkpoint?.()
       demand(this.alive(component), `${component}_startup_exited`)
       const owned = component === 'connector' && this.nativeConnector ? this.nativeConnector.record : this.children.get(component)
       demand(!owned?.error, `${component}_process_error`)
       if (component === 'herdr') {
-        try {
-          const s = this.hostStatus()
-          if (s.running && s.version === this.herdrVersion && s.endpoint_compatible === true) {
-            await this.ownedGeneration(true)
-            const owned = await this.ownedHostRequest('ping')
-            demand(owned.type === 'pong' && owned.version === this.herdrVersion, 'herdr_ownership_unverified')
-            return
-          }
-        } catch (error) {
-          if (error instanceof LifecycleError && error.code !== 'herdr_observation_unknown') throw error
-          // Startup only: the endpoint may not have been published yet.
+        if (await healthyHerdr(this,this.hostStatus)) return
+        if (++misses === 3) {
+          await onRecovery?.(); await this.stop(component, true); await sleep(5000)
+          await checkpoint?.(); await this.start(component); misses = 0
         }
       } else {
-        const s = await this.connectorStatus()
-        const attention = connectorAttention(s)
-        demand(!attention, attention)
-        if (s && ['connecting', 'authenticating', 'online', 'offline'].includes(s.state)) return
+        const status = await this.connectorStatus()
+        if (['connecting','authenticating','online','offline'].includes(status?.state)) return
+        demand(!['needs_attention','stopped'].includes(status?.state), 'connector_startup_exited')
       }
       await sleep(100)
     }
-    throw new LifecycleError(`${component}_startup_timeout`)
   }
-  async recoverConnector() {
-    requireNativeRuntime(this.config)
-    // Recovery retains only the exact owned Runtime child. No stale-lock
-    // command, PID guessing or external daemon adoption is available.
-    try { await this.nativeConnector.stop() } catch (error) { throw connectorFailure(error) }
-    demand(this.nativeConnector.confirmedExit(), 'connector_stop_unknown')
+  endConnectorTree(record) {
+    if (this.nativeConnector.record === record && !record.exited && !record.exitObserved) return defaultKillTree(record.process.pid, 0)
   }
-  async stop(component) {
+  async recoverConnector() { requireNativeRuntime(this.config); return this.stop('connector', true) }
+  async stop(component, rebuilding = false) {
     if (component === 'connector' && this.nativeConnector) {
-      try { await this.nativeConnector.stop(); return } catch (error) { throw connectorFailure(error) }
+      try { await this.nativeConnector.stop(rebuilding ? null : 15000); return }
+      catch (error) {
+        const pid = this.nativeConnector.record?.process?.pid
+        if (this.nativeConnector.alive() && pid) {
+          await defaultKillTree(pid, rebuilding ? 0 : 10000)
+          await this.nativeConnector.waitClosed(rebuilding ? null : undefined)
+          return
+        }
+        throw connectorFailure(error)
+      }
     }
     const c = this.children.get(component)
     if (!c) return
     if (this.alive(component)) {
       demand(component === 'herdr', 'component_unsupported')
-      await this.ownedHostRequest('server.stop')
+      if (c.process.pid) await defaultKillTree(c.process.pid, rebuilding ? 0 : 10000)
+      if (rebuilding) return c.done
       const timer = new AbortController()
       try {
         await Promise.race([c.done, sleep(10000, undefined, { signal: timer.signal }).then(() => { throw new LifecycleError(`${component}_stop_unknown`) })])
       } finally { timer.abort() }
-      if (component === 'herdr' && [2, 3].includes(this.config.schema)) {
-        // Capture once at the confirmed owned exit, not on a later stop retry
-        // when another process might have changed the official snapshot.
-        try { c.sessionContinuation = await captureSessionContinuation(this.config) }
-        catch { c.continuationUnavailable = true }
-      }
     }
-  }
-  async captureContinuation() {
-    const owned = this.children.get('herdr')
-    demand(!owned?.continuationUnavailable, 'session_continuation_unavailable')
-    return owned?.sessionContinuation || null
   }
 }
 
+async function healthyHerdr(driver, observe) {
+  try {
+    const status = await observe.call(driver)
+    return status.running && status.version === driver.herdrVersion && status.endpoint_compatible === true
+  } catch { return false }
+}
+
 export class EndpointLifecycle {
-  constructor({ driver, store, acquire, transfer = null, clock = Date.now, delay = sleep, policy = {} }) {
+  constructor({ driver, store, acquire, transfer = null, delay = sleep, connectorEnabled = true }) {
     this.driver = driver; this.store = store; this.acquire = acquire
+    this.components = connectorEnabled ? ['herdr', 'connector'] : ['herdr']
     this.transfer = transfer
-    this.clock = clock; this.delay = delay
-    this.policy = validateRestartPolicy(policy)
+    this.delay = delay
     this.active = null; this.stopping = false; this.release = null
     this.observedConnection = 'unverified'
+    this.pingMisses = 0
   }
   snapshot() {
     return { schema: 1, phase: this.state?.phase || 'stopped', attention: this.state?.attention || null, restartsInWindow: this.state?.restarts.length || 0, ready: false,
-      journal: this.journalError ? 'unavailable' : this.state ? 'observed' : 'unverified', cleanupAttention: this.cleanupError ? code(this.cleanupError) : null,
-      connection: this.observedConnection, agent: 'official_restore_semantics_retained', desktop: 'interactive_session_unverified', transfer: this.transfer?.snapshot() || 'lifecycle_interface_pending',
-      lifecycle: { foreground: true, singleInstance: Boolean(this.release), componentRecovery: 'bounded', transferAutomaticRecovery: false, lockedDesktop: 'no_desktop_readiness_claim', loggedOut: 'not_running_no_autostart' } }
+      cleanupAttention: this.cleanupError ? code(this.cleanupError) : null, journal: this.journalError ? 'unavailable' : this.state ? 'observed' : 'unverified',
+      connection: this.observedConnection, connectionReason: this.connectionReason, agent: 'official_restore_semantics_retained', desktop: 'interactive_session_unverified', transfer: this.transfer?.snapshot() || 'lifecycle_interface_pending',
+      lifecycle: { foreground: true, singleInstance: Boolean(this.release), componentRecovery: 'fixed_backoff', transferAutomaticRecovery: false, lockedDesktop: 'no_desktop_readiness_claim', loggedOut: 'not_running_no_autostart' } }
   }
   async save() {
     try { await this.store.save(this.state); this.journalError = null }
@@ -462,164 +385,155 @@ export class EndpointLifecycle {
     }
     if (this.cleanupError) throw this.cleanupError
   }
-  async attention(reason) {
-    this.state.phase = 'needs_attention'; this.state.attention = reason
-    await this.save()
-  }
   async start(options = {}) {
     demand(!this.starting && !this.release, 'endpoint_already_owned')
     this.stopping = false
     this.observedConnection = 'unverified'
+    this.pingMisses = 0
     this.starting = this.startOwned(options)
     try { return await this.starting } finally { this.starting = null }
   }
-  async startOwned({ acknowledgeAttention = false } = {}) {
+  async startOwned({ onQualified, checkpoint, onRecovery } = {}) {
+    this.onRecovery = onRecovery
+    const check = async () => { await checkpoint?.(); demand(!this.stopping, 'startup_cancelled') }
     this.release = await this.acquire()
     try {
       this.state = await this.store.load()
-      if (this.state.attention && !acknowledgeAttention) throw new LifecycleError(this.state.attention)
-      this.state.attention = null
       demand(!this.stopping, 'startup_cancelled')
       await this.driver.validate(this.state)
-      demand(!this.driver.hostStatus().running, 'existing_herdr_requires_handoff')
+      if ((await this.driver.hostStatus()).running) await this.driver.reclaimOrphanHerdr()
       demand(!this.stopping, 'startup_cancelled')
-      delete this.state.sessionContinuation // consume before any component start
-      this.state.phase = 'starting'; await this.save()
-      await this.driver.start('herdr'); await this.driver.waitReady('herdr')
-      demand(!this.stopping, 'startup_cancelled')
-      await this.driver.start('connector'); await this.driver.waitReady('connector')
+    } catch (error) {
+      await this.release(); this.release = null
+      throw error
+    }
+    let target = 'herdr'
+    try {
+      this.state.phase = 'starting'; this.state.attention = null; await this.save()
+      await onQualified?.()
+      for (const component of this.components) {
+        target = component
+        await check(); await this.driver.start(component)
+        await this.driver.waitReady(component,check,async () => { this.observedConnection = 'recovering'; await onRecovery?.() })
+      }
       demand(!this.stopping, 'startup_cancelled')
       this.transfer?.start()
       this.state.phase = 'running'; await this.save()
       return this.snapshot()
     } catch (error) {
-      // Journal failures must never skip owned-child cleanup or replace the
-      // original startup error. A failed write remains visible in the snapshot.
-      if (this.state) {
-        try {
-          if (code(error) === 'startup_cancelled') { this.state.phase = 'stopped'; this.state.attention = null; await this.save() }
-          else await this.attention(code(error))
-        } catch { /* Preserve the original failure; continue mandatory cleanup. */ }
+      if (!this.stopping && error.code !== 'startup_cancelled') {
+        this.state.phase = 'running'; this.state.attention = code(error)
+        this.transfer?.start()
+        this.rebuildTarget = target
+        return this.snapshot()
       }
-      try {
-        await this.cleanupOwned()
-        await this.release(); this.release = null
-      } catch (cleanupError) {
-        this.cleanupError = cleanupError
-        if (this.state) {
-          try { await this.attention('startup_cleanup_requires_attention') }
-          catch { /* Retain lease when cleanup cannot be confirmed, even if disk is full. */ }
-        }
+      try { await this.cleanupOwned() } catch { /* Preserve startup failure. */ } finally {
+        this.state.phase = 'stopped'; this.state.attention = null
+        try { await this.save() } catch { /* journalError retains the write failure. */ } finally { await this.release(); this.release = null }
       }
       throw error
     }
   }
   async recover(component) {
-    const snapshot = await this.driver.connectorStatus()
-    const reason = connectorAttention(snapshot)
-    if (reason) return this.attention(reason)
-    const now = this.clock()
-    this.state.restarts = this.state.restarts.filter(t => t > now - this.policy.windowMs)
-    if (this.state.restarts.some(t => t > now) || this.state.restarts.length >= this.policy.maxRestarts) return this.attention('restart_budget_exhausted')
+    const nextBeat = async () => {
+      if (!this.stopping) await new Promise(resolve => { this.resumeRecovery = resolve })
+      demand(!this.stopping,'startup_cancelled')
+    }
+    this.rebuildTarget = component
     this.observedConnection = 'recovering'
-    this.state.restarts.push(now); await this.save() // budget survives coordinator restart
-    if (component === 'herdr') await this.driver.stop('connector')
-    else await this.driver.recoverConnector()
+    await this.onRecovery?.()
     if (this.stopping) return
-    const waiting = new AbortController()
-    this.recoveryWait = waiting
-    try { await this.delay(this.policy.retryMs * this.state.restarts.length, undefined, { signal: waiting.signal }) }
+    const stopForRebuild = async name => {
+      let exitWon = false
+      const stop = this.driver.stop(name,true).catch(error => { if (exitWon) this.lateError = error; else throw error })
+      const original = name === 'connector' && this.driver.nativeConnector?.record
+      let escalated = false
+      const departed = new Promise(resolve => { this.observeExit = () => {
+        if (original ? original.closed : !this.driver.alive(name)) { exitWon = true; resolve() }
+        else if (original && !original.exited && !original.exitObserved && !escalated && this.driver.nativeConnector.record === original) {
+          escalated = true
+          Promise.resolve(this.driver.endConnectorTree(original)).catch(error => { this.lateError = error })
+        }
+      } })
+      try { await Promise.race([stop,departed]) } finally { this.observeExit = null }
+    }
+    if (component === 'herdr') {
+      await stopForRebuild('connector')
+      if (this.driver.alive('herdr')) { await nextBeat(); await stopForRebuild('herdr') }
+    } else await this.driver.recoverConnector()
+    if (this.stopping) return
+    await nextBeat()
+    const waiting = this.recoveryWait = new AbortController()
+    try { await this.delay(5000, undefined, { signal: waiting.signal }) }
     catch (error) { if (!this.stopping || !waiting.signal.aborted || error.name !== 'AbortError') throw error }
     finally { if (this.recoveryWait === waiting) this.recoveryWait = null }
     if (this.stopping) return
+    await nextBeat()
     await this.driver.validate()
     if (this.stopping) return
-    if (component === 'herdr') {
-      await this.driver.start('herdr'); await this.driver.waitReady('herdr')
+    for (const name of component === 'herdr' ? this.components : ['connector']) {
+      await nextBeat()
+      this.pendingStart = this.driver.start(name)
+      try { await this.pendingStart } finally { this.pendingStart = null }
+      if (this.stopping) return
+      const interrupted = new LifecycleError('herdr_owner_exited')
+      try { await this.driver.waitReady(name, async () => {
+        await nextBeat()
+        demand(!this.stopping, 'startup_cancelled')
+        if (name === 'connector' && !this.driver.alive('herdr')) { this.rebuildTarget = 'herdr'; throw interrupted }
+      }) } catch (error) { if (error === interrupted) return; throw error }
       if (this.stopping) return
     }
-    await this.driver.start('connector'); await this.driver.waitReady('connector')
+    if (this.rebuildTarget !== component || !this.driver.alive('herdr')) { this.rebuildTarget = 'herdr'; return }
+    this.rebuildTarget = null
+    this.state.attention = null
+    this.pingMisses = 0
     const current = await this.driver.connectorStatus()
     this.observedConnection = current?.state === 'online' ? 'online_snapshot' : current?.state || 'unverified'
+  }
+  async advanceRecovery(component) {
+    this.observeExit?.()
+    this.resumeRecovery?.(); this.resumeRecovery = null
+    if (!this.rebuildError) this.rebuilding ??= this.recover(component).catch(error => { this.rebuildError = error }).finally(() => { this.rebuilding = null })
+    await new Promise(resolve => setImmediate(resolve))
+    if (this.rebuildError) { const error = this.rebuildError; this.rebuildError = null; throw error }
   }
   async tick() {
     if (this.active) return this.active
     this.active = (async () => {
-      const snapshotsOnly = this.state?.phase === 'needs_attention' && this.state.attention === 'herdr_observation_unknown' &&
-        this.release && this.transfer && !this.state.handoff && !this.journalError && !this.cleanupError
-      if (this.stopping || this.state?.phase !== 'running' && !snapshotsOnly) return this.snapshot()
-      try {
-        this.driver.checkPrograms?.()
-        if (snapshotsOnly) {
-          // The reviewed CLI alone selects already-admitted private bytes.
-          // No source collection, normal advance, control recovery or task start.
-          demand(JSON.stringify(await this.store.load()) === JSON.stringify(this.state), 'transfer_snapshot_host_state_changed')
-          const transfer = await this.transfer.tick({ snapshotsOnly: true })
-          if (transfer.attention) await this.attention(transfer.attention)
-          return this.snapshot()
+      if (this.stopping || this.state?.phase !== 'running') return this.snapshot()
+      if (this.transfer && !this.transfer.active) void this.transfer.tick().catch(error => { this.lateError ??= error })
+      if (this.lateError) { const error = this.lateError; this.lateError = null; throw error }
+      if (this.rebuildTarget) {
+        if (this.rebuildTarget === 'connector') {
+          if (!this.driver.alive('herdr')) this.rebuildTarget = 'herdr'
+          else await this.driver.ownedHostStatus()
         }
-        const previousConnection = this.observedConnection
-        const s = await this.driver.connectorStatus()
-        this.observedConnection = s?.state === 'online' ? 'online_snapshot' : s?.state || 'unverified'
-        if (this.observedConnection === 'online_snapshot' && previousConnection !== 'online_snapshot') this.transfer?.hint('network')
-        const reason = connectorAttention(s)
-        if (reason) { await this.attention(reason); return this.snapshot() }
-        if (!this.driver.alive('herdr')) await this.recover('herdr')
-        else if (!this.driver.alive('connector')) await this.recover('connector')
-        else {
-          try {
-            const host = await this.driver.ownedHostStatus()
-            demand(host.running && host.version === (this.driver.herdrVersion || '0.9.5') && host.endpoint_compatible === true, 'herdr_observation_unknown')
-          } catch (error) {
-            // The owner may exit AFTER the alive check. Classify only that
-            // proven transition; identity/generation/ownership errors remain
-            // terminal even if the original child has since exited.
-            const exited = error instanceof LifecycleError && ['herdr_observation_unknown', 'herdr_owner_exited'].includes(error.code) && this.driver.confirmedExit?.('herdr') === true
-            if (!exited) throw error
-            if (!this.stopping) await this.recover('herdr')
-          }
+        if (this.rebuildTarget) await this.advanceRecovery(this.rebuildTarget)
+      } else {
+      const previousConnection = this.observedConnection
+      const s = await this.driver.connectorStatus()
+      this.connectionReason = s?.lastError || null
+      this.observedConnection = s?.state === 'online' ? 'online_snapshot' : s?.state || 'unverified'
+      if (this.observedConnection === 'online_snapshot' && previousConnection !== 'online_snapshot') this.transfer?.hint('network')
+      if (!this.driver.alive('herdr')) { this.pingMisses = 0; await this.advanceRecovery('herdr') }
+      else if (this.components.includes('connector') && (!this.driver.alive('connector') || ['needs_attention', 'stopped'].includes(s?.state))) await this.advanceRecovery('connector')
+      else {
+        if (await healthyHerdr(this.driver,this.driver.ownedHostStatus)) this.pingMisses = 0
+        else if (!this.stopping && (!this.driver.alive('herdr') || this.driver.confirmedExit?.('herdr') || ++this.pingMisses >= 3)) {
+          this.pingMisses = 0
+          await this.advanceRecovery('herdr')
         }
-        if (!this.stopping && this.state.phase === 'running' && this.transfer) {
-          const transfer = await this.transfer.tick()
-          if (transfer.attention) await this.attention(transfer.attention)
-        }
-      } catch (error) {
-        try { await this.attention(code(error)) } catch { throw error }
+      }
       }
       return this.snapshot()
-    })()
-    try { return await this.active } finally { this.active = null }
-  }
-  async recheckHerdr({ validateConfiguration = async () => {} } = {}) {
-    demand(!this.active && !this.starting && !this.stopping && this.release, 'herdr_recheck_busy')
-    this.active = (async () => {
-      const expected = structuredClone(this.state)
-      demand(expected?.phase === 'needs_attention' && expected.attention === 'herdr_observation_unknown' && !expected.handoff && !this.journalError && !this.cleanupError,
-        'herdr_recheck_not_eligible')
-      demand(!this.transfer?.snapshot().attention && this.driver.alive('herdr') && this.driver.alive('connector') && typeof this.driver.ownedGeneration === 'function' && typeof this.driver.ownedHostRequest === 'function', 'herdr_recheck_not_eligible')
-      this.driver.checkPrograms?.()
-      const generation = await this.driver.ownedGeneration()
-      const host = await this.driver.ownedHostStatus()
-      demand(host.running === true && host.version === (this.driver.herdrVersion || '0.9.5') && host.endpoint_compatible === true, 'herdr_observation_unknown')
-      const peer = await this.driver.ownedHostRequest('ping')
-      demand(peer.type === 'pong' && peer.version === (this.driver.herdrVersion || '0.9.5'), 'herdr_ownership_unverified')
-      demand(!connectorAttention(await this.driver.connectorStatus()), 'herdr_recheck_connector_unverified')
-      demand(await this.driver.ownedGeneration() === generation && this.driver.alive('connector') && !this.stopping, 'herdr_recheck_owner_changed')
-      this.driver.checkPrograms?.()
-      await validateConfiguration()
-      demand(!this.stopping, 'herdr_recheck_owner_changed')
-      demand(JSON.stringify(this.state) === JSON.stringify(expected), 'herdr_recheck_state_changed')
-      const next = { ...expected, phase: 'running', attention: null }
-      try { await this.store.recheckObservation(expected, next) }
-      catch (error) { this.journalError = error; throw new LifecycleError(error.code === 'herdr_recheck_state_changed' ? error.code : 'herdr_recheck_persistence_unknown') }
-      this.state = next
-      return this.snapshot() // Normal later tick, not this command, may advance files.
     })()
     try { return await this.active } finally { this.active = null }
   }
   async stop() {
     this.stopping = true
     this.recoveryWait?.abort()
+    this.resumeRecovery?.(); this.resumeRecovery = null
     this.transfer?.requestStop()
     if (this.closing) return this.closing
     this.closing = this.stopOwned()
@@ -634,53 +548,35 @@ export class EndpointLifecycle {
     if (this.active) {
       try { await this.active } catch (error) { firstError = error }
     }
+    if (this.pendingStart) try { await this.pendingStart } catch (error) { firstError ??= error }
     if (!this.release) { if (firstError) throw firstError; return this.snapshot() }
     if (this.state) {
       this.state.phase = 'stopping'
       try { await this.save() } catch (error) { firstError ??= error }
     }
-    // All owned components are attempted independently of journal availability
-    // and of another component's stop failure. NativeDriver never kills by PID.
     try { await this.cleanupOwned() } catch (error) { firstError ??= error }
-    if (this.cleanupError) {
-      if (this.state) {
-        try { await this.attention(code(this.cleanupError)) } catch (error) { firstError ??= error }
-      }
-      // Keep the OS lease while any owned-child outcome is uncertain.
-    } else {
-      this.observedConnection = 'stopped'
-      if (this.state) {
-        if (!firstError && this.driver.captureContinuation) {
-          try {
-            const checkpoint = await this.driver.captureContinuation()
-            if (checkpoint) this.state.sessionContinuation = checkpoint
-          } catch { firstError = new LifecycleError('session_continuation_unavailable') }
-        }
-        this.state.phase = 'stopped'
-        if (firstError) this.state.attention = code(firstError)
-        try { await this.save() } catch (error) { firstError ??= error; this.state.attention = code(firstError) }
-      }
-      try { await this.release(); this.release = null } catch (error) { firstError ??= error }
+    this.observedConnection = 'stopped'
+    if (this.state) {
+      this.state.phase = 'stopped'
+      this.state.attention = null
+      try { await this.save() } catch (error) { firstError ??= error }
     }
+    try { await this.release(); this.release = null } catch (error) { firstError ??= error }
     if (firstError) throw firstError
     return this.snapshot()
   }
-  async run(signal) {
-    demand(this.release && this.state?.phase === 'running', 'lifecycle_not_started')
-    let firstError
-    try {
-      while (!signal.aborted && this.release) {
-        await this.tick()
-        await this.delay(1000)
-      }
-    } catch (error) { firstError = error }
-    finally { try { await this.stop() } catch (error) { firstError ??= error } }
-    if (firstError) throw firstError
-    return this.snapshot()
+
+}
+
+// Lease keys use the path's real name; a missing tail stays under its closest existing parent.
+export async function leaseKey(kind, file) {
+  for (let current = path.resolve(file), rest = []; ; current = path.dirname(current)) {
+    try { return `${kind}:${path.join(await fs.realpath(current), ...rest)}` }
+    catch (error) { if (error.code !== 'ENOENT' || current === path.dirname(current)) throw error; rest.unshift(path.basename(current)) }
   }
 }
 
-export function leaseKeys(config) {
-  return [`device:${config.deviceId}`, `herdr:${config.herdrConfigRoot}:${config.session}`, `connector:${isNativeRuntimeConfig(config) ? connectorConfigReference(config) : config.agenvoConfigDir}`,
-    ...(config.transferStateDir || [2, 3].includes(config.schema) && config.transfer ? [`transfer:${[2, 3].includes(config.schema) ? transferLocations(config).state : config.transferStateDir}`] : [])]
+export async function leaseKeys(config) {
+  return [`device:${config.deviceId}`, `${await leaseKey('herdr', config.herdrConfigRoot)}:${config.session}`, await leaseKey('connector', isNativeRuntimeConfig(config) ? connectorConfigReference(config) : config.agenvoConfigDir),
+    ...(config.transferStateDir || [2, 3].includes(config.schema) && config.transfer ? [await leaseKey('transfer', [2, 3].includes(config.schema) ? transferLocations(config).state : config.transferStateDir)] : [])]
 }

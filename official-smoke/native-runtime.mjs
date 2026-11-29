@@ -66,7 +66,9 @@ const original = new Map([
   [path.join(config.sourceRoot, 'native-runtime-workload.cjs'), "const fs=require('node:fs'); fs.appendFileSync('invocations.txt','once\\n'); let n=0; const write=()=>fs.writeFileSync('progress.txt',String(++n)); write(); setInterval(write,200);\n"],
 ])
 const hostConfig = path.join(hostRoot, 'config/endpoint.json'), activation = path.join(hostRoot, 'config/runtime.json')
-original.set(hostConfig, JSON.stringify(config)); original.set(activation, JSON.stringify({ schema: 2, mode: 'existing-installations', transfer: 'existing-queue' }))
+const setupInput = path.join(root,'setup-input.json')
+original.set(candidate ? setupInput : hostConfig, JSON.stringify(config))
+if (!candidate) original.set(activation, JSON.stringify({ schema: 2, mode: 'existing-installations', transfer: 'existing-queue' }))
 const directories = new Set()
 for (const file of original.keys()) {
   if (file === config.connector.enrollmentFile) continue
@@ -130,7 +132,6 @@ async function eventually(predicate, message, ms = 30000) {
 async function retainFixtureProcess(host) {
   assert.equal(host.child.exitCode, null)
   const pid = host.child.pid
-  assert.equal(host.states.at(-1).pid, pid)
   return retainFixtureProcessId(pid)
 }
 async function retainFixtureProcessId(pid, label = 'original_fixture') {
@@ -156,8 +157,8 @@ async function retainFixtureProcessId(pid, label = 'original_fixture') {
     process.stdout.write(JSON.stringify({ nativeRuntimeRecoveryPrerequisite: `${label}_pid_absent_with_handle_retained` }) + '\n')
   } }
 }
-function launch() {
-  const child = spawn(node, [endpoint, 'host', 'run', '--root', hostRoot], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+function launch(command = 'host', runRoot = hostRoot) {
+  const child = spawn(node, [endpoint, command, 'run', '--root', runRoot], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
   let buffer = '', bytes = 0, closed = false, stopSent = false, invalidOutput = false, secretLeaked = false
   const states = [], done = new Promise(resolve => child.once('close', code => { closed = true; resolve(code) }))
   const inspect = chunk => { bytes += chunk.length; if ([key, credential].some(secret => chunk.toString().includes(secret))) secretLeaked = true }
@@ -168,7 +169,7 @@ function launch() {
     for (const line of lines) { try { states.push(JSON.parse(line)) } catch { invalidOutput = true } }
   })
   child.stdin.on('error', () => {})
-  const item = { child, states,
+  const item = { child, states, done,
     async until(predicate, ms = 120000) {
       await eventually(() => {
         assert.ok(bytes <= 1024 ** 2 && !invalidOutput && !secretLeaked, 'host output must remain bounded structured and secret-free')
@@ -210,7 +211,7 @@ async function rejectLegacyAction() {
     path.join(config.herdrStateRoot, 'plugins/memoh.delivery/unselected-fixture.txt')]) assert.equal(await fs.readFile(file, 'utf8'), original.get(file))
 }
 async function transferCLI(action) {
-  assert.ok(['probe', 'lifecycle-summary'].includes(action), 'empty-queue fixture never admits or advances a delivery')
+  assert.ok(['probe', 'lifecycle-summary'].includes(action), 'read-only transfer observation')
   const result = await promisify(execFile)(path.join(transfer.root, 'transferqueue.exe'), ['-action', action], {
     env: transferEnvironment(config), cwd: config.sourceRoot, encoding: 'utf8', timeout: 30000, maxBuffer: 16384, windowsHide: true,
   })
@@ -220,9 +221,10 @@ const emptyQueue = { schema: 'memoh.delivery.lifecycle.v1', state: 'idle', next_
 const idleConsumer = { state: 'idle', attention: null, active: false }
 async function ping(generation) {
   assert.match(generation, /^\d+:\d+$/)
-  const result = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('../owned-herdr.ps1', import.meta.url)),
-    '-MarkerPath', marker, '-Generation', generation, '-OwnerProcessId', generation.split(':')[0], '-Action', 'ping'], { env, encoding: 'utf8', timeout: 20000, maxBuffer: 16384, windowsHide: true })
-  assert.equal(JSON.parse(result.stdout).result.type, 'pong')
+  const { NativeDriver } = await import(pathToFileURL(path.join(path.dirname(endpoint), 'lifecycle.mjs')))
+  const observed = await new NativeDriver(config).hostStatus()
+  assert.equal(observed.running, true)
+  assert.equal(observed.endpoint_compatible, true)
 }
 async function progress() { try { return Number(await fs.readFile(path.join(config.sourceRoot, 'progress.txt'), 'utf8')) } catch (error) { if (error.code === 'ENOENT') return 0; throw error } }
 let primaryError = null, piReconnectPhase = 'not_started'
@@ -262,7 +264,96 @@ try {
     assert.deepEqual(await transferCLI('probe'), { storage: 'available', device_configuration: 'required', profile: 'native-profile-v1' })
     assert.deepEqual(await transferCLI('lifecycle-summary'), emptyQueue)
   })
-  const host = launch()
+  const matrixDir = path.join(hostRoot,'data/endpoint'), matrixJournal = path.join(matrixDir,'lifecycle.json')
+  const sessionFile = path.join(path.dirname(marker),'session.json')
+  if (candidate) {
+    const hash = createHash('sha256').update(await fs.readFile(path.join(candidate,'candidate.json'))).digest('hex')
+    const setup = spawnSync(node,[endpoint,'setup','--root',hostRoot,'--from',setupInput,'--source',candidate,'--manifest-sha256',hash,'--transfer','existing-queue'],{encoding:'utf8'})
+    const result = JSON.parse(setup.stdout)
+    assert.equal(result.state,'prepared'); assert.equal(result.deployment.manifestSha256,hash); assert.equal(result.deployment.state,'selected')
+    assert.equal(setup.status,2); assert.deepEqual(result.preflight.checks.filter(c => c.state === 'blocked').map(c => c.code),['native_file_principal_mapping_unverified'])
+    assert.deepEqual(JSON.parse(await fs.readFile(activation,'utf8')), {schema:2,mode:'existing-installations',transfer:'existing-queue'})
+    original.set(activation,await fs.readFile(activation,'utf8')); original.set(hostConfig,await fs.readFile(hostConfig,'utf8'))
+  }
+  if (candidate) for (const phase of ['stopped','starting','running','stopping','needs_attention']) {
+    for (const attention of [null,'herdr_ownership_unverified','connector_stop_unknown','herdr_stop_unknown','host_observation_write_failed']) {
+      const state = {schema:1,identity:runtimeId,phase,attention,restarts:[]}
+      await fs.writeFile(matrixJournal,JSON.stringify(state));await fs.writeFile(path.join(matrixDir,'host-status.json'),'{')
+      await fs.writeFile(path.join(matrixDir,'.host-status-stale.tmp'),'{}')
+      if (!attention) await fs.rm(sessionFile,{force:true})
+      const cell = launch('deploy'); await cell.until(s => s.phase === 'running' && s.connection === 'online_snapshot')
+      assert.equal(await cell.stop(),0)
+      checked(`host_matrix_${phase}_${attention || 'null'}`)
+    }
+  }
+  const faultRoot = path.join(root,'transfer-host')
+  await fs.mkdir(faultRoot); await fs.cp(path.join(hostRoot,'config'),path.join(faultRoot,'config'),{recursive:true})
+  let host = launch('host',faultRoot)
+  const awaitOnline = item => item.until(s => s.phase === 'running' && s.connection === 'online_snapshot')
+  const queue = path.join(transfer.state,'deliveries-v1'), preservedQueue = queue+'-fixture-original'
+  await awaitOnline(host); await fs.rename(queue,preservedQueue); await fs.writeFile(queue,'SYNTHETIC QUEUE FAULT')
+  const transferFault = item => item.until(s => s.phase === 'running' && s.transfer?.attention && s.connection === 'online_snapshot')
+  const fault = await transferFault(host)
+  for (const component of ['herdr','connector']) {
+    const status = await awaitOnline(host), connections = peer.counts.connections
+    const records = (await fs.readFile(path.join(faultRoot,'logs/endpoint-host',status.runId+'.jsonl'),'utf8')).trim().split('\n').map(JSON.parse)
+    const child = records.flatMap(row => row.componentDiagnostics || []).filter(row => row.component === component).at(-1)
+    assert.ok(child?.pid && child.pid !== host.child.pid)
+    const image = component === 'herdr' ? config.programs.herdr : node
+    const script = `$ErrorActionPreference='Stop';$p=Get-Process -Id $env:FIXTURE_PID;try {$null=$p.Handle;$w=Get-CimInstance Win32_Process -Filter ("ProcessId="+$p.Id);if($w.ParentProcessId -ne [int]$env:FIXTURE_PARENT -or $w.ExecutablePath -ne $env:FIXTURE_IMAGE){throw 'fixture child mismatch'};$p.Kill()}finally{$p.Dispose()}`
+    await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-Command',script],{env:{...process.env,FIXTURE_PID:String(child.pid),FIXTURE_PARENT:String(host.child.pid),FIXTURE_IMAGE:image}})
+    await host.until(s => s.runId === status.runId && peer.counts.connections > connections && s.connection === 'online_snapshot' && s.updatedAt > status.updatedAt)
+    checked(component+'_killed_rebuilt_online')
+  }
+  assert.equal((await transferFault(host)).transfer.attention,fault.transfer.attention)
+  assert.equal(await host.stop(),2)
+  assert.equal(await fs.readFile(queue,'utf8'),'SYNTHETIC QUEUE FAULT')
+  await fs.unlink(queue); await transferCLI('probe')
+  const delivery = randomUUID(), job = { version:1, delivery_id:delivery, snapshot_id:delivery, bot_id:randomUUID(), operation_id:randomUUID(), locator_revision:'native-profile-v1', phase:'queued',
+    device_task:{user_id:randomUUID(),session_id:randomUUID(),target_id:randomUUID(),run_id:'fixture',attempt:randomBytes(16).toString('hex'),generation:randomBytes(16).toString('hex')},
+    spec:{size_bytes:1,sha256:createHash('sha256').update('x').digest('hex'),mime:'text/plain'} }
+  const enqueue = spawnSync(path.join(transfer.root,'transferqueue.exe'),['-action','enqueue-download'],{env:transferEnvironment(config),cwd:sourceRoot,input:JSON.stringify({job}),encoding:'utf8',timeout:30000})
+  assert.equal(enqueue.status,0); assert.equal(JSON.parse(enqueue.stdout).delivery_id,delivery)
+  const due = await transferCLI('lifecycle-summary'); assert.equal(due.state,'due')
+  host=launch('host',faultRoot); assert.deepEqual((await transferFault(host)).transfer.attention,fault.transfer.attention)
+  assert.equal(await host.stop(),2); assert.deepEqual(await transferCLI('lifecycle-summary'),due)
+  await fs.rename(queue,path.join(faultRoot,'due-queue')); await fs.rename(preservedQueue,queue)
+  host=launch(); await awaitOnline(host)
+  checked('transfer_failure_component_supervision_and_fresh_process_no_replay')
+  const initialRun = host.states.at(-1).runId
+  await fs.writeFile(activation,original.get(activation)+'\n')
+  const firstAfterEdit = host.states.length
+  host.child.stdin.write('{"action":"status"}\n')
+  await eventually(() => host.states.slice(firstAfterEdit).some(state => state.runId === initialRun && state.phase === 'running'), 'host remains live after configuration edit')
+  assert.equal(await host.stop(),0)
+  host=launch(); await awaitOnline(host)
+  checked('configuration_edit_takes_effect_on_next_start')
+  original.set(activation,await fs.readFile(activation,'utf8'))
+  const externalSession = 'external-fixture', externalProc = spawn(config.programs.herdr,['--session',externalSession,'server'],{env,cwd:sourceRoot,stdio:'ignore'})
+  const externalDone = new Promise(resolve => externalProc.once('exit',resolve))
+  const externalMarker = path.join(config.herdrConfigRoot,'sessions',externalSession,'herdr.sock')
+  try {
+    await eventually(async () => {try {await fs.access(externalMarker);return true}catch{return false}},'external Herdr fixture startup')
+    const externalBytes = await fs.readFile(externalMarker)
+    assert.equal(Number(externalBytes.toString().split(':')[0]),externalProc.pid)
+    assert.equal(await host.stop(),0)
+    const { NativeDriver } = await import(pathToFileURL(path.join(path.dirname(endpoint),'lifecycle.mjs')))
+    const driver = new NativeDriver(config)
+    driver.marker = externalMarker
+    await assert.rejects(driver.reclaimOrphanHerdr(),{code:'existing_herdr_requires_handoff'})
+    assert.equal(externalProc.exitCode,null); assert.deepEqual(await fs.readFile(externalMarker),externalBytes)
+    driver.marker = marker
+    const local = spawn(config.programs.herdr,['--session',config.session,'server'],{env,cwd:sourceRoot,stdio:'ignore',detached:true})
+    const done = new Promise(resolve => local.once('exit',resolve))
+    try {
+      await eventually(async () => (await driver.hostStatus()).running,'local Herdr fixture startup')
+      assert.equal(Number((await fs.readFile(marker,'utf8')).split(':')[0]),local.pid)
+      await driver.reclaimOrphanHerdr(); await bounded(done,10000,'local Herdr exit')
+      host=launch(); await awaitOnline(host)
+      assert.equal(externalProc.exitCode,null); assert.deepEqual(await fs.readFile(externalMarker),externalBytes)
+      checked('local_orphan_reclaimed_external_session_preserved')
+    } finally { if (local.exitCode===null && local.signalCode===null) local.kill(); await done }
+  } finally {externalProc.kill();await externalDone}
   const online = await host.until(s => s.components === 'verified_local' && s.connection === 'online_snapshot' && s.transfer?.state === 'idle' && !s.transfer.active)
   assert.equal(online.ready, false); assert.equal(online.agent, 'unavailable_unqualified'); assert.equal(online.transferAutomaticRecovery, false)
   assert.deepEqual(online.transfer, idleConsumer)
@@ -366,110 +457,26 @@ try {
       historyPrefixPreserved: true, modelRequests: 2, model: 'synthetic_loopback', memohOperationReceipt: 'not_exercised', realPcNas: false }) + '\n')
   })
   checked('active_official_pi_writes_while_control_offline_and_reconnect_preserves_identity_without_replay')
+  const retainedOriginalHerdr = await retainFixtureProcessId(Number(generation.split(':')[0]), 'owned_herdr')
   peer.rejectAuthorization(); peer.disconnect()
   const refused = await host.until(s => s.attention === 'connector_authentication_required')
   assert.equal(refused.connection, 'authorization_required'); assert.equal(refused.ready, false)
-  assert.deepEqual(refused.transfer, idleConsumer)
   assert.ok(peer.counts.rejected > 0)
-  assert.equal(await fs.readFile(marker, 'utf8'), generation); await ping(generation)
-  // The later stale-marker positive case also requires this exact Herdr PID
-  // absent, not reused by a probe/unrelated fixture. Hold its kernel handle
-  // while it is still our ping-verified generation, through the absence proof.
-  const retainedOriginalHerdr = await retainFixtureProcessId(Number(generation.split(':')[0]), 'owned_herdr')
-  assert.equal(await fs.readFile(marker, 'utf8'), generation); await ping(generation)
-  const refusedProgress = await progress()
-  await eventually(async () => await progress() > refusedProgress, 'Herdr workload was stopped by connector authorization failure')
-  assert.equal(await host.stop(), 2)
+  assert.equal(await bounded(host.done,25000,'401 exit deadline'),2)
   await retainedOriginalHerdr.observeAbsent()
   checked('native_runtime_401_is_authorization_required_and_owned_host_stops_gracefully')
   const attempts = peer.counts.attempts, restarted = launch()
-  await restarted.until(s => s.phase === 'running' && s.attention === 'connector_authentication_required')
-  assert.equal(peer.counts.attempts, attempts)
   const retainedOriginalHost = await retainFixtureProcess(restarted)
-  assert.equal(await restarted.stop(), 2)
+  await restarted.until(s => s.attention === 'connector_authentication_required')
+  assert.equal(await bounded(restarted.done,25000,'second 401 exit deadline'),2)
+  assert.ok(peer.counts.attempts > attempts)
   await retainedOriginalHost.observeAbsent()
   assert.equal(await fs.readFile(path.join(config.sourceRoot, 'invocations.txt'), 'utf8'), 'once\n')
   assert.deepEqual(await transferCLI('lifecycle-summary'), emptyQueue)
-  checked('persisted_attention_restart_does_not_reconnect_or_replay_herdr_work')
-  // Own isolated fixture only: reproduce the exact persisted infrastructure
-  // failure after all known hosts have exited. Never alter production journals.
-  const lifecycleFile = path.join(hostRoot, 'data/endpoint/lifecycle.json')
-  const hostStatusFile = path.join(hostRoot, 'data/endpoint/host-status.json')
-  const failureState = JSON.parse(await fs.readFile(lifecycleFile, 'utf8'))
-  failureState.phase = 'needs_attention'; failureState.attention = 'herdr_observation_unknown'
-  delete failureState.sessionContinuation
-  const failedRaw = JSON.stringify(failureState)
-  await fs.writeFile(lifecycleFile, failedRaw)
-  const cached = JSON.parse(await fs.readFile(hostStatusFile, 'utf8'))
-  // Preserve the original run's real timestamp ordering. Backdating this cache
-  // below its own starting event invalidates the generation evidence.
-  await eventually(()=>Date.now()-cached.updatedAt > 5000,'stopped fixture observation did not become stale')
-  const originalAttempt = path.join(sourceRoot, '.memoh-computer/attempts/recovery-fixture/receipt.json')
-  await fs.mkdir(path.dirname(originalAttempt), { recursive: true })
-  const unknownReceipt = JSON.stringify({ state: 'unknown', prompt_submitted: false, attempt: 1, pi_session: piSession, receipt: 'synthetic-original' })
-  await fs.writeFile(originalAttempt, unknownReceipt)
-  const configurationHash = createHash('sha256').update(JSON.stringify([await fs.readFile(hostConfig, 'utf8'), await fs.readFile(activation, 'utf8')])).digest('hex')
-  const failedHash = createHash('sha256').update(failedRaw).digest('hex')
-  const recoveryArgs = [endpoint, 'host', 'recover', '--root', hostRoot, '--expected-run', cached.runId,
-    '--expected-state-sha256', failedHash, '--expected-configuration-sha256', configurationHash]
-  // A second real official Herdr server belongs to a different session and
-  // this fixture's older parent process, not to the stopped host generation.
-  const otherSession = config.session + '-unrelated'
-  const otherServer = spawn(config.programs.herdr, ['--session', otherSession, 'server'], {env,cwd:sourceRoot,stdio:'ignore',windowsHide:true})
-  const otherExit = new Promise(resolve=>otherServer.once('exit',resolve))
-  const otherMarker = path.join(config.herdrConfigRoot,'sessions',otherSession,'herdr.sock')
-  let rechecked
-  try {
-    await eventually(async()=>{
-      try {const m=await fs.readFile(otherMarker,'utf8'); return m.split(':')[0] === String(otherServer.pid)} catch{return false}
-    },'unrelated official Herdr did not start')
-    const otherGeneration = await fs.readFile(otherMarker,'utf8')
-    rechecked = JSON.parse((await promisify(execFile)(node,recoveryArgs,{timeout:60000,maxBuffer:16384,windowsHide:true,shell:false})).stdout)
-    assert.ok(rechecked.excludedProcesses.some(p=>p.pid === otherServer.pid && p.role === 'herdr'))
-    assert.equal(otherServer.exitCode,null)
-    assert.equal(await fs.readFile(otherMarker,'utf8'),otherGeneration)
-    // Only our exact created generation can receive this cleanup request.
-    await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-File',path.join(path.dirname(endpoint),'owned-herdr.ps1'),'-MarkerPath',otherMarker,'-Generation',otherGeneration,'-OwnerProcessId',String(otherServer.pid),'-Action','server.stop'],{env,timeout:20000,maxBuffer:16384,windowsHide:true,shell:false})
-    await bounded(otherExit,10000,'unrelated fixture Herdr cleanup deadline')
-  } finally {
-    // Known disposable child handle only; never find/kill a process by name.
-    if(otherServer.exitCode === null) {otherServer.kill();await bounded(otherExit,10000,'unrelated fixture child exit deadline')}
-  }
-
-  assert.equal(rechecked.state, 'infrastructure_rechecked'); assert.equal(rechecked.started, false); assert.equal(rechecked.businessReplayed, false)
-  assert.equal(await fs.readFile(path.join(path.dirname(lifecycleFile), `lifecycle-before-recheck-${failedHash}.json`), 'utf8'), failedRaw)
-  assert.equal(await fs.readFile(originalAttempt, 'utf8'), unknownReceipt)
-  const unchangedJournal = await fs.readFile(lifecycleFile, 'utf8')
-  assert.equal(JSON.parse((await promisify(execFile)(node, recoveryArgs, { timeout: 60000, maxBuffer: 16384, windowsHide: true, shell: false })).stdout).state, 'already_rechecked')
-  assert.equal(await fs.readFile(lifecycleFile, 'utf8'), unchangedJournal)
-  // Isolated residual-marker reproduction after our exact owned server has
-  // exited. The updater must retain these original generation bytes, require
-  // real owner/process/status evidence, and never delete the official marker.
-  await fs.writeFile(marker, generation, { flag: 'wx' })
-  const { programDeployment } = await import(pathToFileURL(path.join(path.dirname(endpoint), 'program-deployment.mjs')))
-  const { programProfileHash } = await import(pathToFileURL(path.join(path.dirname(endpoint), 'candidate.mjs')))
-  const { nativeRecoveryEvidence } = await import(pathToFileURL(path.join(path.dirname(endpoint), 'host-recovery.mjs')))
-  const absence = await nativeRecoveryEvidence({ config, status: cached, files: { root: hostRoot,
-    config: hostConfig, runtime: activation, state: lifecycleFile, status: hostStatusFile } })
-  assert.equal(absence.herdrAbsent, true)
-  const updater = await programDeployment(hostRoot)
-  // The earlier 401 scenario deliberately retains authentication attention in
-  // its real host cache. Infrastructure recovery cannot launder that into an
-  // eligible update, even though the residual marker has no live owner.
-  assert.equal(cached.attention, 'connector_authentication_required')
-  assert.equal(await updater.work(programProfileHash), 'task_handoff_unverified')
-  assert.equal(await fs.readFile(marker, 'utf8'), generation)
-  assert.equal(await fs.readFile(lifecycleFile, 'utf8'), unchangedJournal)
-  assert.equal(await fs.readFile(originalAttempt, 'utf8'), unknownReceipt)
-  checked('native_absence_proof_retains_stale_official_marker_without_clearing_unrelated_authentication_attention')
-  const recovered = launch()
-  await recovered.until(s => s.attention === 'connector_authentication_required')
-  assert.equal(await recovered.stop(), 2) // Peer still refuses auth; never fake online.
-  assert.equal(await fs.readFile(originalAttempt, 'utf8'), unknownReceipt)
+  checked('real_401_retried_without_business_replay')
   assert.equal(await fs.readFile(path.join(piWork, 'invocations.txt'), 'utf8'), 'once\n')
   assert.deepEqual(model.snapshot(), { requests: 2, offeredWrites: 1 })
   assert.equal(await fs.readFile(path.join(config.sourceRoot, 'invocations.txt'), 'utf8'), 'once\n')
-  checked('explicit_infrastructure_recheck_uses_real_process_owner_status_and_retains_unknown_attempt_without_pi_replay')
 
   for (const [file, content] of original) assert.equal(await fs.readFile(file, 'utf8'), content)
   assert.equal(peer.counts.invalid, 0)

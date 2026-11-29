@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import nativeExtension from './pi-magpie-native-extension.mjs'
-import { nativeCatalogBindingFromSettings } from './pi-native-catalog-profile.mjs'
+import { nativeCatalogBindingFromSettings, publishTaskPiModels } from './pi-native-catalog-profile.mjs'
 
 export function activateNativeCatalog(pi, binding) {
   let previous
@@ -15,7 +15,10 @@ export function activateNativeCatalog(pi, binding) {
     // profile contents, endpoint URLs, provider responses or authentication.
     process.stderr.write(`windows_endpoint_pi_catalog: ${state.result}\n`)
   }
-  nativeExtension(pi,{providerId:binding.providerId,profileDir:binding.profileDir,intervalMs:binding.intervalMs,onState})
+  const publishTaskModels = binding.taskPrivate === true
+    ? models => publishTaskPiModels(binding.profileDir, binding.providerId, models)
+    : undefined
+  nativeExtension(pi,{providerId:binding.providerId,profileDir:binding.profileDir,intervalMs:binding.intervalMs,publishTaskModels,onState})
 }
 
 export default async function (pi) {

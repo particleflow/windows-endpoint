@@ -1,30 +1,29 @@
 // References to user-selected official installations. No installer, updater,
 // credential reader, registration database or user-maintained version manifest.
 import * as fs from 'node:fs/promises'
-import { statSync, lstatSync, realpathSync } from 'node:fs'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { EndpointError, catalog, validateConfig, validateDirectory, programPaths, managedEnvironment, digest, transferLocations, validateTransferConfiguration, isNativeRuntimeConfig, componentRoots, connectorConfigReference, connectorPackageRoot, requireNativeRuntime } from './endpoint.mjs'
 import { readSessionHistory, observeExistingSession } from './session-diagnostics.mjs'
-import { verifySessionContinuation } from './session-continuation.mjs'
+import { sessionCheckpoint } from './session-continuation.mjs'
 
 const demand = (ok, code) => { if (!ok) throw new EndpointError(code) }
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
 async function regular(file) {
   await validateDirectory(path.dirname(file))
   const s = await fs.lstat(file)
-  demand(s.isFile() && !s.isSymbolicLink() && s.nlink === 1 && s.size <= 256 * 1024 ** 2, 'installation_file_invalid')
+  demand(s.isFile() && !s.isSymbolicLink() && s.nlink === 1, 'installation_file_invalid')
   return s
 }
 async function json(file) {
-  demand((await regular(file)).size <= 65536, 'installation_metadata_oversized')
+  await regular(file)
   try { return JSON.parse(await fs.readFile(file, 'utf8')) } catch { throw new EndpointError('installation_metadata_invalid') }
 }
-function probe(file, args, env) {
+export async function probe(file, args, env) {
   demand(process.platform === 'win32' && process.arch === 'x64', 'runtime_windows_x64_required')
-  const r = spawnSync(file, args, { env, encoding: 'utf8', timeout: 10000, maxBuffer: 65536, windowsHide: true, shell: false })
-  demand(!r.error && r.status === 0, 'installation_probe_failed')
-  return r.stdout.trim()
+  const {stdout} = await promisify(execFile)(file, args, {env, encoding:'utf8', maxBuffer:65536, windowsHide:true})
+  return stdout.trim()
 }
 function version(value) {
   demand(typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value), 'installation_version_invalid')
@@ -34,8 +33,16 @@ function minimum(value, floor) {
   const a = version(value), b = version(floor)
   demand(a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] >= b[2]), 'installation_version_too_old')
 }
-const fingerprint = s => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs, s.nlink, s.mode].join(':')
-async function resolveNativeHerdr(config) {
+export async function inspectHerdr(herdr, env, run = probe) {
+  await regular(herdr)
+  const version = (await run(herdr, ['--version'], env)).replace(/^herdr /, '')
+  minimum(version, catalog.installationSources.herdr.minimum)
+  const help = await run(herdr, ['--help'], env)
+  demand(['--session', 'server', 'status'].every(flag => help.includes(flag)), 'installation_herdr_protocol_missing')
+  return version
+}
+
+export async function resolveNativeHerdr(config) {
   const binary = config.programs.herdr, release = path.dirname(binary), releases = path.dirname(release), standalone = path.dirname(releases)
   if (path.basename(releases) !== 'releases' || path.basename(standalone) !== 'standalone' || path.basename(path.dirname(standalone)) !== 'packages') return binary
   demand(path.basename(binary).toLowerCase() === 'herdr.exe', 'herdr_active_installation_invalid')
@@ -45,72 +52,8 @@ async function resolveNativeHerdr(config) {
   const selected = await fs.realpath(current)
   await validateDirectory(selected)
   demand(same(path.dirname(selected), releases), 'herdr_active_installation_invalid')
-  // Resolve only this official selection at a fresh check. The running owner
-  // captures the current link and selected bytes before issuing any command.
   return path.join(selected, path.basename(binary))
 }
-async function officialHerdrSelection(config) {
-  const release = path.dirname(config.programs.herdr), releases = path.dirname(release), standalone = path.dirname(releases)
-  // Recognize only the official Windows standalone layout. This reads its
-  // current selection; it never permits a link as a command path or changes
-  // a running owner's captured official program generation.
-  if (path.basename(releases) !== 'releases' || path.basename(standalone) !== 'standalone' || path.basename(path.dirname(standalone)) !== 'packages') return () => {}
-  await validateDirectory(releases)
-  const current = path.join(standalone, 'current'), stat = await fs.lstat(current)
-  demand(stat.isSymbolicLink(), 'herdr_active_installation_invalid')
-  const selected = await fs.realpath(current)
-  await validateDirectory(selected)
-  demand(same(path.dirname(selected), releases), 'herdr_active_installation_invalid')
-  demand(same(selected, release), 'herdr_active_installation_changed')
-  const expected = fingerprint(stat)
-  return () => {
-    demand(lstatSync(current).isSymbolicLink() && fingerprint(lstatSync(current)) === expected && same(realpathSync(current), release), 'installation_changed_restart_required')
-  }
-}
-async function capture(config, binding) {
-  const p = programPaths(config), files = new Map(), directories = new Map()
-  const checkSelection = await officialHerdrSelection(config)
-  // Keep the selected official instance immutable for this running owner.
-  // A fresh explicit run can read a new official mapping after a clean stop.
-  if (binding) files.set(binding.file, binding.stamp)
-  const add = async file => files.set(file, fingerprint(await regular(file)))
-  async function walk(root) {
-    await validateDirectory(root)
-    directories.set(root, fingerprint(await fs.stat(root)))
-    for (const item of await fs.readdir(root, { withFileTypes: true })) {
-      const file = path.join(root, item.name)
-      demand(!item.isSymbolicLink(), 'installation_link_rejected')
-      if (item.isDirectory()) await walk(file)
-      else await add(file)
-      demand(files.size + directories.size <= 50000, 'installation_inventory_limit')
-    }
-  }
-  await walk(config.programs.piPackage); await walk(config.programs.connectorPackage)
-  for (const file of [p.node, p.herdr, p.git, path.join(p.gitRoot, 'cmd/git.exe'), path.join(p.piBin, 'pi'), path.join(p.piBin, 'pi.cmd')]) {
-    await add(file)
-    directories.set(path.dirname(file), fingerprint(await fs.stat(path.dirname(file))))
-  }
-  const hashes = {}
-  for (const id of ['node', 'herdr', 'pi', 'connector', 'git']) hashes[id] = await digest(p[id])
-  const inside = (file, root) => { const r = path.relative(root, file); return r === '' || !path.isAbsolute(r) && r !== '..' && !r.startsWith(`..${path.sep}`) }
-  const assertUnchanged = scope => {
-    try {
-      if (scope !== 'connector') checkSelection()
-      for (const [file, expected] of files) {
-        if (scope === 'connector' && file !== p.node && !inside(file, config.programs.connectorPackage)) continue
-        const s = lstatSync(file)
-        demand(s.isFile() && !s.isSymbolicLink() && fingerprint(s) === expected, 'installation_changed_restart_required')
-      }
-      for (const [directory, expected] of directories) {
-        if (scope === 'connector' && directory !== path.dirname(p.node) && !inside(directory, config.programs.connectorPackage)) continue
-        demand(!lstatSync(directory).isSymbolicLink() && fingerprint(statSync(directory)) === expected, 'installation_changed_restart_required')
-      }
-    } catch { throw new EndpointError('installation_changed_restart_required') }
-  }
-  assertUnchanged()
-  return { hashes, assertUnchanged }
-}
-
 export async function validateInstalledConfiguration(config, { inspectHistoryOnly = false, sessionContinuation = null } = {}) {
   requireNativeRuntime(config)
   validateConfig(config)
@@ -120,7 +63,6 @@ export async function validateInstalledConfiguration(config, { inspectHistoryOnl
   let before
   try { before = await regular(file) }
   catch (error) { if (error.code === 'ENOENT') throw new EndpointError('connector_authentication_required'); throw error }
-  demand(before.size <= 65536, 'installation_metadata_oversized')
   // Presence is not authenticated NAS identity. Only the official Runtime
   // loader reads the enrollment and validates its native credential format.
   demand(before.size > 0, 'connector_authentication_required')
@@ -133,18 +75,16 @@ export async function validateInstalledConfiguration(config, { inspectHistoryOnl
   // resume them merely because this config names their official state root.
   const history = await readSessionHistory(config)
   if (!inspectHistoryOnly) {
-    if (sessionContinuation) {
-      try { await verifySessionContinuation(config, sessionContinuation) }
-      catch (error) { throw new EndpointError(error.code || 'session_continuation_unavailable') }
-    } else demand(['no_saved_history', 'no_saved_workspaces'].includes(history.startup), 'existing_herdr_session_requires_handoff')
+    try { await sessionCheckpoint(config, sessionContinuation ? { sessionContinuation } : null) }
+    catch (error) { throw new EndpointError(error.code || 'session_continuation_unavailable') }
   }
-  return { config: resolved, binding: { file, stamp: fingerprint(before) }, herdrSource, history }
+  return { config: resolved, herdrSource, history }
 }
 
 export function compareProducerTarget(config, target) {
   validateConfig(config)
   const a = target?.agent, p = programPaths(config)
-  demand(target?.device_id === config.deviceId && target.instance_id === config.instanceId && target.session === config.session && same(target.work_dir, config.sourceRoot) && same(target.bash_path, p.git), 'producer_target_mismatch')
+  demand(target?.device_id === config.deviceId && target.instance_id === config.instanceId && target.session === config.session && same(target.bash_path, p.git), 'producer_target_mismatch')
   demand(a?.execution_mode === 'pi-json-v1' && typeof a.provider === 'string' && a.provider.length > 0 && typeof a.model === 'string' && a.model.length > 0 && same(a.config_dir, config.piConfigDir), 'producer_agent_profile_mismatch')
   demand(!a.path || same(a.path, managedEnvironment(config).PATH), 'producer_path_mismatch')
   return { state: 'configuration_matches', invocation: 'not_executed' }
@@ -152,11 +92,11 @@ export function compareProducerTarget(config, target) {
 
 // Program-only inspection reuses the exact version/protocol checks below. It
 // never opens a credential, user profile or task/session directory.
-export async function inspectPrograms(config, run = probe, binding = null) {
+export async function inspectPrograms(config, run = probe, resolvedHerdr = false) {
   requireNativeRuntime(config)
   validateConfig(config)
   config = { ...config, programs: { ...config.programs, connectorPackage: connectorPackageRoot(config) } }
-  if (!binding) config = { ...config, programs: { ...config.programs, herdr: await resolveNativeHerdr(config) } }
+  if (!resolvedHerdr) config = { ...config, programs: { ...config.programs, herdr: await resolveNativeHerdr(config) } }
   validateConfig(config)
   const p = programPaths(config)
   const pi = await json(path.join(config.programs.piPackage, 'package.json'))
@@ -165,7 +105,7 @@ export async function inspectPrograms(config, run = probe, binding = null) {
   catch (error) { if (error.code === 'ENOENT') throw new EndpointError('native_runtime_project_root_unsupported'); throw error }
   demand(pi.name === '@earendil-works/pi-coding-agent' && connector.name === '@memohai/runtime', 'installation_package_mismatch')
   const launcher = path.join(p.piBin, 'pi')
-  demand((await regular(launcher)).size <= 16384, 'installation_launcher_invalid')
+  await regular(launcher)
   const relativeEntry = path.relative(p.piBin, p.pi).split(path.sep).join('/')
   demand(!path.isAbsolute(relativeEntry) && (await fs.readFile(launcher, 'utf8')).includes(`$basedir/${relativeEntry}`), 'installation_pi_launcher_mismatch')
   for (const name of ['node', 'node.exe']) {
@@ -173,35 +113,31 @@ export async function inspectPrograms(config, run = probe, binding = null) {
     try { await fs.lstat(sibling); demand(same(sibling, p.node), 'installation_node_resolution_mismatch') }
     catch (error) { if (error.code !== 'ENOENT') throw error }
   }
-  const observed = await capture(config, binding), env = managedEnvironment(config)
-  const call = (file, args) => { observed.assertUnchanged(); const output = run(file, args, env); observed.assertUnchanged(); return output }
-  const versions = { node: call(p.node, ['--version']).replace(/^v/, ''), herdr: call(p.herdr, ['--version']).replace(/^herdr /, ''), pi: call(p.node, [p.pi, '--version']) }
-  let connectorVersion
-  try { connectorVersion = call(p.node, [p.connector, 'version']) } catch { throw new EndpointError('installation_connector_protocol_invalid') }
-  versions.connector = connectorVersion
+  for (const file of [p.node, p.pi, p.connector, p.git, path.join(p.gitRoot, 'cmd/git.exe'), path.join(p.piBin, 'pi.cmd')]) await regular(file)
+  const env = managedEnvironment(config)
+  const call = (file, args) => run(file, args, env)
+  const versions = { node: (await call(p.node, ['--version'])).replace(/^v/, ''), herdr: await inspectHerdr(p.herdr, env, run), pi: await call(p.node, [p.pi, '--version']) }
+  versions.connector = await call(p.node, [p.connector, 'version'])
   minimum(versions.node, catalog.installationSources.node.minimum)
-  minimum(versions.herdr, catalog.installationSources.herdr.minimum)
   minimum(versions.pi, catalog.installationSources.pi.minimum)
   demand(versions.pi === pi.version && versions.connector === connector.version && versions.connector === catalog.nativeRuntime.version, 'installation_package_protocol_mismatch')
-  const piHelp = call(p.node, [p.pi, '--help'])
+  const piHelp = await call(p.node, [p.pi, '--help'])
   for (const flag of ['--mode', '--session-dir', '--session-id', '--provider', '--model']) demand(piHelp.includes(flag), 'installation_pi_protocol_missing')
-  const herdrHelp = call(p.herdr, ['--help'])
-  for (const flag of ['--session', 'server', 'status']) demand(herdrHelp.includes(flag), 'installation_herdr_protocol_missing')
-  const runtimeHelp = call(p.node, [p.connector, 'run', '--help'])
+  const runtimeHelp = await call(p.node, [p.connector, 'run', '--help'])
   for (const flag of ['run', '--config', '--log']) demand(runtimeHelp.includes(flag), 'installation_connector_protocol_invalid')
   // Resolve the real official launcher in the same controlled environment the
   // host supplies. Positional values never become shell source or a new shim.
   const resolution = 'set -e; case "$(uname -s)" in MINGW*|MSYS*) ;; *) exit 91;; esac; for t in base64 cygpath sha256sum wc mkdir mv rm rmdir; do command -v "$t" >/dev/null || exit 92; done; printf "%s\\n" "$(cygpath -w "$(command -v pi)")"; pi --version'
-  const lines = call(p.git, ['--noprofile', '--norc', '-c', resolution]).split(/\r?\n/)
+  const lines = (await call(p.git, ['--noprofile', '--norc', '-c', resolution])).split(/\r?\n/)
   demand(lines.length === 2 && same(lines[0], path.join(p.piBin, 'pi')) && lines[1] === versions.pi, 'installation_pi_resolution_mismatch')
-  versions.git = call(path.join(p.gitRoot, 'cmd/git.exe'), ['--version'])
+  versions.git = await call(path.join(p.gitRoot, 'cmd/git.exe'), ['--version'])
   demand(/^git version \d+\.\d+\.\d+\.windows\.\d+$/.test(versions.git), 'installation_git_protocol_missing')
-  return { ...observed, versions, config }
+  return { versions, config }
 }
 
 export async function inspectInstalled(config, run = probe, { inspectHistoryOnly = false, sessionContinuation = null } = {}) {
   const resolved = await validateInstalledConfiguration(config, { inspectHistoryOnly, sessionContinuation })
-  const observed = await inspectPrograms(resolved.config, run, resolved.binding)
+  const observed = await inspectPrograms(resolved.config, run, true)
   return { ...observed, herdrSource: resolved.herdrSource, history: resolved.history }
 }
 
@@ -241,7 +177,7 @@ export async function installedDoctor(config, target = null, { run = probe, obse
 
 // The existing producer owns the package, credentials and queue. Its build
 // receipt checks selected local bytes; it is not a signed release certificate.
-export async function inspectInstalledTransfer(config) {
+export async function validateTransferRegistration(config) {
   requireNativeRuntime(config)
   validateConfig(config)
   demand(config.transfer, 'transfer_reference_required')
@@ -250,26 +186,21 @@ export async function inspectInstalledTransfer(config) {
   await validateTransferConfiguration(config)
   const direct = Object.hasOwn(config, 'transferConfigDir')
   const registryFile = path.join(config.herdrConfigRoot, 'plugins.json')
-  // Direct CLI does not require a plugin registration, but an old hook must be
-  // explicitly disabled. Observe absence and original bytes without editing it.
-  async function directRegistry() {
-    await validateDirectory(config.herdrConfigRoot)
-    let before
-    try { before = await regular(registryFile) }
-    catch (error) { if (error.code === 'ENOENT') return { registry: [], hash: null }; throw error }
-    const registry = await json(registryFile), hash = await digest(registryFile)
-    demand(fingerprint(await regular(registryFile)) === fingerprint(before), 'runtime_transfer_mapping_changed')
-    return { registry, hash }
-  }
-  const observedRegistry = direct ? await directRegistry() : { registry: await json(registryFile), hash: await digest(registryFile) }
-  const { registry, hash: registryHash } = observedRegistry
+  let registry
+  try { registry = await json(registryFile) }
+  catch (error) { if (!direct || error.code !== 'ENOENT') throw error; registry = [] }
   const plugins = Array.isArray(registry) ? registry.filter(p => p.plugin_id === 'memoh.delivery') : []
   const plugin = plugins[0]
   if (direct) {
     demand(Array.isArray(registry) && plugins.length <= 1, 'runtime_transfer_mapping_invalid')
     if (plugin) demand(plugin.enabled === false, 'runtime_legacy_plugin_must_be_disabled')
   } else demand(plugins.length === 1 && plugin.enabled === true && plugin.version === catalog.components.transfer.version && same(plugin.plugin_root, locations.root) && same(plugin.manifest_path, path.join(locations.root, 'herdr-plugin.toml')), 'runtime_transfer_mapping_invalid')
-  const proofFile = path.join(locations.root, 'SHA256SUMS.json'), proof = await json(proofFile), proofHash = await digest(proofFile)
+  return locations
+}
+
+export async function inspectInstalledTransfer(config) {
+  const locations = await validateTransferRegistration(config)
+  const proof = await json(path.join(locations.root, 'SHA256SUMS.json'))
   const names = ['README.md', 'herdr-plugin.toml', 'transfer.example.json', 'transferqueue-cli.test.exe', 'transferqueue.exe', 'transferqueue.test.exe', 'verify-fixtures.ps1']
   demand(proof.source_commit === catalog.components.transfer.revision && proof.arch === 'amd64' && Array.isArray(proof.files) && proof.files.length === names.length && proof.files.every(f => f && Object.keys(f).sort().join(',') === 'name,sha256' && names.includes(f.name) && /^[a-f0-9]{64}$/.test(f.sha256)) && new Set(proof.files.map(f => f.name)).size === names.length, 'transfer_provenance_mismatch')
   demand(JSON.stringify((await fs.readdir(locations.root)).sort()) === JSON.stringify([...names, 'SHA256SUMS.json'].sort()), 'transfer_inventory_mismatch')
@@ -278,21 +209,5 @@ export async function inspectInstalledTransfer(config) {
     await regular(file)
     demand(await digest(file) === f.sha256, 'transfer_payload_changed')
   }
-  const tracked = new Map([['SHA256SUMS.json', proofHash], ...proof.files.filter(f => ['transferqueue.exe', 'herdr-plugin.toml'].includes(f.name)).map(f => [f.name, f.sha256])])
-  const assertUnchanged = async () => {
-    if (direct) {
-      try { demand((await directRegistry()).hash === registryHash, 'runtime_transfer_mapping_changed') }
-      catch { throw new EndpointError('runtime_transfer_mapping_changed') }
-    } else {
-      await regular(registryFile)
-      demand(await digest(registryFile) === registryHash, 'runtime_transfer_mapping_changed')
-    }
-    for (const [name, expected] of tracked) {
-      const file = path.join(locations.root, name)
-      await regular(file)
-      demand(await digest(file) === expected, 'transfer_payload_changed')
-    }
-  }
-  await assertUnchanged()
-  return { source: proof.source_commit, assertUnchanged }
+  return { source: proof.source_commit }
 }

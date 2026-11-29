@@ -54,6 +54,7 @@ test('pending historical model publication blocks native enablement without read
   const marker=path.join(f.profileDir,'.pi-models-pending.json'),raw='UNPARSED ORIGINAL UNKNOWN CATALOG PUBLICATION\n'
   await fs.writeFile(marker,raw)
   for(const prepare of [prepareNativePiCatalogProfile,prepareNativePiCatalogReference])await assert.rejects(prepare(f),/catalog_legacy_write_recovery_required/)
+  await assert.rejects(prepareNativePiCatalogReference(f), {code:'catalog_legacy_write_recovery_required', message:'catalog_legacy_write_recovery_required'})
   await assert.rejects(nativePiCatalogHostOptions({config:{piConfigDir:f.profileDir},...f}),/catalog_legacy_write_recovery_required/)
   assert.equal(await fs.readFile(marker,'utf8'),raw)
   assert.equal(await fs.readFile(plan.settingsPath,'utf8'),plan.settingsAfter)

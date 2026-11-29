@@ -27,14 +27,14 @@ registry. Existing `endpoint.json` remains the sole reference configuration.
 | Pi profile (including its existing native auth boundary) | `piConfigDir`, e.g. `data/pi` from the existing layout template |
 | Runtime enrollment | `connector.enrollmentFile`, e.g. `config/runtime/enrollment.json` |
 | File principal config / queue | Existing `transferConfigDir` / `transferStateDir` pair, otherwise original Herdr-derived locations |
-| Logs | `logs/host/<run UUID>.jsonl`; limit is per run, not total retention |
+| Logs | `logs/endpoint-host/<run UUID>.jsonl`; limit is per run, not total retention |
 | Working files / task archives | User-selected `sourceRoot`; archives currently remain under `.memoh-computer/sessions` and `attempts` there |
 | User-owned prerequisites | Existing `programs` references; official installers/updaters retain ownership |
 
 `deployment-layout.json` supplies existing default reference paths. The shared
 `hostReferenceLayout` check permits dedicated component data inside `config`
 and `data` while reserving endpoint records, selection control, packages and
-logs. It preserves canonical-path, reparse-point and existing permission checks.
+logs. It preserves reparse-point and existing permission checks.
 It grants no access, credential or process ownership.
 
 Use the extracted candidate's normal Node entry:

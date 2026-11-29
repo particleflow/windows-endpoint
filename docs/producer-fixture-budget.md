@@ -42,7 +42,7 @@ manifest, assertion, synchronization or original `verify-fixtures.ps1` is edited
 That original verifier remains hash-checked; its aggregate invocation is replaced
 only in this downstream job.
 
-The current source pin is `8a1b30a69eed7b64f006e9e86c2ea73a1c15b64f`.
+The current source pin is `15f40f94b5e369be1fe63c355205cc3ff3c943c4`.
 Its three API-base top-level tests are outside those two historical selections.
 The same packaged test executable runs `TestAPIBaseContractVectors` separately
 from the fixed source's `internal/transferclient` directory. That test reads its own
@@ -51,8 +51,9 @@ All 38 named subcases and the top-level pass are required, with zero skips or
 duplicates. A second invocation runs `TestTaskAPIBaseLengthBoundary` and
 `TestTaskAPIBaseBoundaryPreservesChecks`, requiring both top-level passes and
 all 13 distinct subcases. Each invocation retains a 30-second Go alarm and
-40-second wrapper bound inside the existing 12-minute suite deadline. The original 41 tests and
-their limits remain intact; no testdata or extra file is added to the bundle.
+40-second wrapper bound inside the existing 12-minute suite deadline. The
+original 45 tests and their limits remain intact; no testdata or extra file
+is added to the bundle.
 
 Every group retains Go's 5-minute timeout, so no individual test can run longer
 than the original 5-minute maximum. The wrapper adds a 310-second process watchdog
@@ -71,32 +72,40 @@ all existing subtests and crash stages run. No retry or success on a partial pla
 is permitted. Process-timeout cleanup is not claimed to contain every descendant;
 a failing run stops and leaves final teardown to the disposable CI runner.
 
-The following source inventory contains 34 native and 7 CLI top-level tests.
+The following source inventory contains 37 native and 8 CLI top-level tests.
 Runtime enumeration verifies the actual compiled coverage; the CLI child helper
 and owner diagnostic are included as before and are not counted as business
 capability acceptance.
 
-### native-core (18)
+### native-core (20)
 
 ```text
-TestWindowsNativeActiveJournal
 TestWindowsNativeAdmissionCancelAndRetire
+TestWindowsNativeBudgetPublicationRecovery
 TestWindowsNativeConfiguredHost
 TestWindowsNativeCrossProcessLocks
 TestWindowsNativeLifecycle
 TestWindowsNativePrivacyAndPathBinding
-TestWindowsNativeProducerClosedManifest
-TestWindowsNativeProducerFeedback
-TestWindowsNativeProducerInvalidManifest
 TestWindowsNativeProducerMissingSource
 TestWindowsNativeProducerMultiple
+TestWindowsNativeProducerRelativeRef
 TestWindowsNativeQueueReleaseCapacity
 TestWindowsNativeQueueReleaseProcessCrash
 TestWindowsNativeQueueReleaseUnknown
 TestWindowsNativeRejectsLinksAndTraversal
 TestWindowsNativeReleaseUsesJournalIdentity
 TestWindowsNativeSnapshotSharingAndSourceGuard
+TestWindowsNativeTaskSourceBoundary
+TestWindowsNativeTaskSourceProcesses
+TestWindowsNativeTaskSourceRevocation
+TestWindowsNativeTaskSourceScope
 TestWindowsNativeTLSUploadOutboxAndDownload
+```
+
+### native-active-journal (1)
+
+```text
+TestWindowsNativeActiveJournal
 ```
 
 ### native-bucket-budget (1)
@@ -108,7 +117,6 @@ TestWindowsNativePublicationBucketBudget
 ### native-publication (15)
 
 ```text
-TestWindowsNativePublicationByteBoundarySurvivesQueueRetire
 TestWindowsNativePublicationDirectoryIdentity
 TestWindowsNativePublicationExplicitMigration
 TestWindowsNativePublicationFenceAndScope
@@ -122,15 +130,17 @@ TestWindowsNativePublicationPublishCancelRace
 TestWindowsNativePublicationReceiptBoundary
 TestWindowsNativePublicationRejectsLinksAndReplacement
 TestWindowsNativePublicationRenameCollision
+TestWindowsNativePublicationRetainedBytesDoNotUseQueueBudget
 TestWindowsNativePublicationRoundTrip
 ```
 
-### cli-path (7)
+### cli-path (8)
 
 ```text
 TestCLIPathChild
 TestCLIPathCorruptQueueCannotAdvertiseIndependentDue
 TestCLIPathHistoryMigration
+TestCLIPathProducerPagesRestartAndPartialFailure
 TestCLIPathPublicationMigration
 TestCLIPathSummaryMissingConfigurationDoesNotCreateState
 TestCLIPathTLSRestartAndLostResponses

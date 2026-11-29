@@ -6,8 +6,7 @@ as `a95604338dccba237d9f2762c51ccbb0b5218b90`. It changes only the finite
 transfer consumer, envelope parser, their fixtures and contract documentation;
 it does not add a service, stop a process or change host/program deployment.
 
-While the original Herdr observation latch remains, an owned host can invoke
-only `advance-snapshots` for already-admitted private upload bytes. It retains
+It retains
 the original journal/unknown task, checks publication state, drains issued work
 on stop and never interprets scoped idle as an empty or healthy full queue.
 Authentication/configuration/unknown failures do not fall back to a general
@@ -15,7 +14,7 @@ action. Local composition checks pass 38 selected JS cases with zero skips;
 these are consumer tests, not producer or Windows executable qualification.
 
 The required producer is exactly
-`62d27ed995c53f405297eb0069290f3aefba2c51`. The previous Windows CI
+`15f40f94b5e369be1fe63c355205cc3ff3c943c4`. The previous Windows CI
 40588745818 uses `0894a6eb8ff69c8796e2da5450fa172d4cd5ef81`; its producer
 results cannot qualify this new action. The producer owner's cloud attempt
 reported exit 1 while downloading go.sum-locked dependencies from
@@ -51,7 +50,12 @@ tests and the compiled Windows dispatcher passed all four snapshot Go tests and
 the actual CLI dispatcher case, with zero skips. The existing full producer
 suite also passed: 39 native and 10 CLI top-level cases, 30 API vectors and
 13 task-boundary cases. This is exact-source build/fixture evidence, not positive
-production-EXE system-trust TLS or real PC/NAS acceptance.
+production-EXE system-trust TLS or real PC/NAS acceptance. CI40591695300 built
+against the previous producer pin `3a75aa92b9ac7f7312ad3caaa4c85aa6a5ad4d1e`;
+its build and fixture results, including its historical vector and case counts,
+do not qualify `25c577ef45385b83ad3b6705d1032ef52a482fb8`. An exact-source
+Windows CI build and producer fixtures for the current pin have not run yet and
+remain pending.
 
 That complete endpoint run remained failed: four obsolete file-writer positive
 cases, a Windows mixed-separator fixture package reference, and the retained

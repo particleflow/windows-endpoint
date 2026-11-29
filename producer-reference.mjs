@@ -48,22 +48,23 @@ async function readSecurity(files) {
     fail(stage)
   }
 }
-async function fileEvidence(file,maximum,{size,sha256,retain=false}={}) {
+async function fileEvidence(file,{size,sha256,retain=false}={}) {
   await validateDirectory(path.dirname(file))
   const st=await fs.lstat(file,{bigint:true}),generation=stamp(st)
-  demand(st.isFile()&&!st.isSymbolicLink()&&st.nlink===1n&&st.ino!==0n&&st.size<=BigInt(maximum)&&(size===undefined||st.size===BigInt(size)))
+  demand(st.isFile()&&!st.isSymbolicLink()&&st.nlink===1n&&st.ino!==0n&&st.size<=BigInt(Number.MAX_SAFE_INTEGER)&&(size===undefined||st.size===BigInt(size)))
   const handle=await fs.open(file,'r'),hasher=createHash('sha256'),parts=[]
   let length=0
   try {
     demand(stamp(await handle.stat({bigint:true}))===generation)
     const buffer=Buffer.alloc(65536)
-    while(length<=maximum) {
-      const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,maximum+1-length),length)
+    const expectedLength=Number(st.size)
+    while(length<expectedLength) {
+      const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,expectedLength-length),length)
       if(!bytesRead)break
-      length+=bytesRead;demand(length<=maximum);hasher.update(buffer.subarray(0,bytesRead))
+      length+=bytesRead;hasher.update(buffer.subarray(0,bytesRead))
       if(retain)parts.push(Buffer.from(buffer.subarray(0,bytesRead)))
     }
-    demand(stamp(await handle.stat({bigint:true}))===generation&&stamp(await fs.lstat(file,{bigint:true}))===generation)
+    demand(length===expectedLength&&stamp(await handle.stat({bigint:true}))===generation&&stamp(await fs.lstat(file,{bigint:true}))===generation)
     const digest=hasher.digest('hex');demand(sha256===undefined||digest===sha256)
     return {generation,size:length,sha256:digest,...(retain?{raw:Buffer.concat(parts).toString('utf8')}:{})}
   } finally {await handle.close()}
@@ -86,10 +87,10 @@ export function createProducerReferenceAdapter({identity=externalProducerIdentit
     const value=JSON.parse(raw)
     demand(value.schema===1&&value.kind==='portable-existing-installations-review'&&value.platform==='win32-x64'&&value.entry==='endpoint.mjs'&&
       value.source_repository==='particleflow/windows-endpoint'&&value.source_commit===pin.sourceCommit&&value.producer_repository==='particleflow/Memoh'&&
-      value.producer_commit===pin.producerCommit&&value.state_profile==='endpoint-program-v1'&&Array.isArray(value.files)&&value.files.length<=256)
+      value.producer_commit===pin.producerCommit&&value.state_profile==='endpoint-program-v1'&&Array.isArray(value.files))
     const files=value.files.filter(file=>typeof file?.path==='string'&&file.path.startsWith('transfer/'))
     demand(files.length===names.length&&JSON.stringify(files.map(file=>file.path).sort())===JSON.stringify(names.map(name=>'transfer/'+name)))
-    demand(files.every(file=>exact(file,['path','size','sha256'])&&Number.isSafeInteger(file.size)&&file.size>=0&&file.size<=128*1024**2&&hash(file.sha256)))
+    demand(files.every(file=>exact(file,['path','size','sha256'])&&Number.isSafeInteger(file.size)&&file.size>=0&&hash(file.sha256)))
     const executable=files.find(file=>file.path==='transfer/transferqueue.exe')
     demand(executable.sha256===pin.executableSha256&&executable.size===pin.executableSize)
     return files
@@ -136,7 +137,7 @@ export function createProducerReferenceAdapter({identity=externalProducerIdentit
     try {
       const r=roots(config,layout),paths=[],rows=[]
       stage='source_manifest'
-      const external=await fileEvidence(path.join(r.parent,'candidate.json'),262144,{sha256:pin.manifestSha256,retain:true})
+      const external=await fileEvidence(path.join(r.parent,'candidate.json'),{sha256:pin.manifestSha256,retain:true})
       const files=manifest(external.raw,selected)
       for(const [side,parent,root]of [['source',r.parent,r.root],['registered',r.registered,path.join(r.registered,'transfer')]]) {
         stage=side==='source'?'source_subtree':'registered_subtree'
@@ -144,13 +145,13 @@ export function createProducerReferenceAdapter({identity=externalProducerIdentit
           rows.push({role,kind:'directory',...await directoryEvidence(file)});paths.push(file)
         }
         stage=side==='source'?'source_manifest':'registered_manifest'
-        const receipt=await fileEvidence(path.join(parent,'candidate.json'),262144,{sha256:pin.manifestSha256,retain:true})
+        const receipt=await fileEvidence(path.join(parent,'candidate.json'),{sha256:pin.manifestSha256,retain:true})
         demand(receipt.raw===external.raw);rows.push({role:side+':manifest',kind:'file',generation:receipt.generation,size:receipt.size,sha256:receipt.sha256});paths.push(path.join(parent,'candidate.json'))
         stage=side==='source'?'source_subtree':'registered_subtree'
         demand(JSON.stringify((await fs.readdir(root)).sort())===JSON.stringify(names))
         for(const name of names) {
           const file=path.join(root,name),entry=files.find(item=>item.path==='transfer/'+name)
-          const value=await fileEvidence(file,entry.size,{...entry,retain:name==='SHA256SUMS.json'})
+          const value=await fileEvidence(file,{...entry,retain:name==='SHA256SUMS.json'})
           if(name==='SHA256SUMS.json')proof(value.raw,files)
           rows.push({role:side+':'+name,kind:'file',generation:value.generation,size:value.size,sha256:value.sha256});paths.push(file)
         }
@@ -162,7 +163,7 @@ export function createProducerReferenceAdapter({identity=externalProducerIdentit
         rows[i].security={ownerSid:acl[i].ownerSid,groupSid:acl[i].groupSid,descriptorSha256:acl[i].descriptorSha256}
         demand(stamp(await fs.lstat(paths[i],{bigint:true}))===rows[i].generation)
       }
-      const proofFile=await fileEvidence(path.join(r.root,'SHA256SUMS.json'),65536,{retain:true})
+      const proofFile=await fileEvidence(path.join(r.root,'SHA256SUMS.json'),{...files.find(file=>file.path==='transfer/SHA256SUMS.json'),retain:true})
       const proofRow=rows.find(row=>row.role==='source:SHA256SUMS.json')
       demand(proofFile.sha256===proofRow.sha256&&proofFile.generation===proofRow.generation)
       const witness={kind:'recorded-candidate-producer-v1',root:r.root,registeredManifestSha256:pin.manifestSha256,manifestRaw:external.raw,proofRaw:proofFile.raw,objects:rows}

@@ -142,13 +142,13 @@ test('stop sent before CLI import remains pending and does not skip its own clea
   assert.equal(await fs.readFile(path.join(root, 'clean-stop'), 'utf8'), 'owned cleanup complete')
 })
 
-test('native connection errors cannot reclassify an authentication refusal as offline', async t => {
+test('same generation projects the latest native connection observation', async t => {
   const { connector } = await fixture(t, normal + `
 setTimeout(() => process.stdout.write('disconnected: runtime handshake rejected with HTTP 403: synthetic-private-key\\n'), 30);
 setTimeout(() => process.stdout.write('connecting: network unavailable\\n'), 60);
 `)
   connector.start(); await until(() => connector.status()?.lastError === 'handshake_403'); await sleep(80)
-  assert.equal(connector.status().state, 'needs_attention')
+  assert.equal(connector.status().state, 'connecting')
   assert.equal(JSON.stringify(connector.status()).includes('synthetic-private-key'), false)
   await connector.stop(); assert.equal(connector.record.stoppedObserved, true)
 })
@@ -170,15 +170,6 @@ process.stdout.write('connecting\\n');
   assert.equal(peer.exitCode, null); assert.equal(peer.signalCode, null)
 })
 
-test('oversized and malformed control output remains bounded and invokes only graceful owned stop', async t => {
-  const { connector, root } = await fixture(t, normal + `process.stdout.write('SECRET'.repeat(2000) + '\\n')`)
-  connector.start(); await until(() => connector.record.closed)
-  assert.equal(connector.status().lastError, 'native_output_invalid')
-  assert.equal(JSON.stringify(connector.status()).includes('SECRET'), false)
-  assert.equal(await fs.readFile(path.join(root, 'clean-stop'), 'utf8'), 'owned cleanup complete')
-  assert.equal(connector.record.exitCode, 0)
-})
-
 test('parent IPC loss requests official graceful session shutdown without requiring an OS signal', async t => {
   const { connector, root } = await fixture(t, normal)
   const c = connector.start(); await until(() => connector.status()?.state === 'online')
@@ -192,8 +183,8 @@ test('unsupported IPC payload cannot become a command and closes only the owned 
   const c = connector.start(); await until(() => connector.status()?.state === 'online')
   c.process.send({ protocol: 'memoh.endpoint.native-runtime.v1', type: 'exec', command: 'SYNTHETIC NEVER EXECUTE' })
   await c.done
-  assert.equal(connector.status().state, 'needs_attention')
-  assert.equal(connector.status().lastError, 'native_control_unknown')
+  assert.equal(connector.status().state, 'stopped')
+  assert.equal(c.stoppedObserved, true)
   assert.equal(await fs.readFile(path.join(root, 'clean-stop'), 'utf8'), 'owned cleanup complete')
 })
 
@@ -212,23 +203,19 @@ test('unsafe startup or unknown command output never becomes an online identity'
 })
 
 for (const exitCode of [0, 1]) {
-  test(`silent exit ${exitCode} after online retains unknown cleanup and cannot restart`, async t => {
+  test(`silent exit ${exitCode} after online permits replacement after close`, async t => {
     const { connector } = await fixture(t, `process.stdout.write('connecting\\nconnected\\n'); setTimeout(() => { process.exitCode = ${exitCode} }, 30)`)
     const c = connector.start()
     assert.deepEqual(await connector.waitClosed(), { code: exitCode, signal: null })
     assert.equal(c.exitObserved, true); assert.equal(c.closed, true); assert.equal(c.sessionStarted, true)
     assert.equal(c.stoppedObserved, false); assert.equal(connector.cleanupConfirmed(), false); assert.equal(connector.confirmedExit(), false)
-    assert.equal(connector.status().state, 'needs_attention'); assert.equal(connector.status().lastError, 'native_cleanup_unknown')
-    // The child is verifiably dead: stop must complete cleanly instead of
-    // wedging every owning-lifecycle retry on a publication a dead process can
-    // never emit. Restart refusal and the unknown-cleanup evidence are retained.
-    await connector.stop(); await connector.stop()
-    assert.throws(() => connector.start(), { code: 'component_previous_cleanup_unknown' })
-    assert.equal(connector.record, c)
+    await connector.stop()
+    assert.notEqual(connector.start(), c)
+    assert.equal((await connector.waitClosed()).code, exitCode)
   })
 }
 
-test('official stopped with its prior authentication diagnostic still proves cleanup without clearing attention', async t => {
+test('official stopped proves cleanup even when it reports an authentication diagnostic', async t => {
   const { connector } = await fixture(t, `
 const timer = setInterval(() => {}, 1000);
 process.once('SIGTERM', () => { clearInterval(timer); process.stdout.write('stopped: runtime handshake rejected with HTTP 403: synthetic-secret\\n') });

@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { doctor } from './endpoint.mjs'
 import { inspectPrograms, inspectInstalled, inspectInstalledTransfer, validateInstalledConfiguration, installedDoctor } from './installed.mjs'
 import { readSessionHistory, observeExistingSession } from './session-diagnostics.mjs'
-import { ForegroundHost } from './host.mjs'
 import { installedFixture, nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 
 for (const schema of [1, 2]) test(`legacy schema ${schema} qualification fails before private references or a probe callback`, async () => {
@@ -14,7 +14,7 @@ for (const schema of [1, 2]) test(`legacy schema ${schema} qualification fails b
   const run = () => assert.fail('no old process probe')
   for (const invoke of [() => inspectPrograms(config, run), () => inspectInstalled(config, run),
     () => validateInstalledConfiguration(config, { inspectHistoryOnly: true }), () => inspectInstalledTransfer(config),
-    () => observeExistingSession({ config, assertUnchanged: run }, run)]) {
+    () => observeExistingSession({ config }, run)]) {
     await assert.rejects(invoke(), { code: 'legacy_execution_retired' })
   }
 })
@@ -34,11 +34,8 @@ test('retired doctor and public CLI read only saved history, ignoring linked pri
   assert.equal(JSON.stringify(result).includes('PRIVATE-'), false)
   assert.deepEqual(await doctor(f.config, refuse), result)
   const input = path.join(f.base, 'retired.json'); await f.write(input, JSON.stringify(f.config))
-  const cli = spawnSync(process.execPath, [path.resolve('endpoint.mjs'), 'doctor', '--config', input], { encoding: 'utf8', timeout: 10000 })
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('./endpoint.mjs',import.meta.url)), 'doctor', '--config', input], { encoding: 'utf8', timeout: 10000 })
   assert.equal(cli.status, 2); assert.deepEqual(JSON.parse(cli.stdout), result); assert.equal(cli.stderr, '')
-  const host = new ForegroundHost({ root: f.base })
-  await host.observeAuthorization(f.config)
-  assert.equal(host.connection, 'unverified')
   assert.deepEqual(await fs.readFile(session), before)
   assert.equal((await readSessionHistory(f.config)).state, 'history_present')
   assert.equal(f.calls.length, 0)
@@ -52,7 +49,4 @@ test('native qualification retains version/protocol checks without constructing 
   assert.equal(inspected.versions.connector, '0.22.0'); assert.equal(f.calls.length, 9)
   assert.equal(f.calls.some(c => c.args.includes('--version') && c.args[0] === f.p.connector), false)
   assert.equal(f.calls.some(c => c.args[0] === f.p.connector && c.args[1] === 'version'), true)
-  const host = new ForegroundHost({ root: f.base })
-  await host.observeAuthorization(f.config)
-  assert.equal(host.connection, 'authorization_unverified')
 })

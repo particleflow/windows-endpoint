@@ -2,16 +2,13 @@
 # execution-policy, service, scheduled-task, credential or trust-store changes.
 [CmdletBinding()]
 param(
-    [ValidateSet('Install','Run','Status','Doctor','Dependencies','MigrationPlan','Update','Rollback','Recover','DeploymentRecover','UninstallPlan')][string]$Action = 'Run',
+    [ValidateSet('Install','Run','Status','Doctor','Dependencies','MigrationPlan','Update','Rollback','DeploymentRecover','UninstallPlan')][string]$Action = 'Run',
     [string]$ProductRoot,
     [string]$References,
     [string]$NodePath,
     [string]$Source,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$ManifestSha256,
     [ValidateSet('disabled','existing-queue')][string]$Transfer = 'existing-queue',
-    [string]$ExpectedRun,
-    [string]$ExpectedStateSha256,
-    [string]$ExpectedConfigurationSha256,
     [ValidatePattern('^[A-Za-z0-9_.-]{1,100}$')][string]$PiCatalogProvider
 )
 $ErrorActionPreference = 'Stop'
@@ -86,9 +83,9 @@ try {
         $config = Read-SmallJson (Join-Path $ProductRoot 'config/endpoint.json')
         if ($receipt.owner -ne $config.deviceId) { throw 'installation_owner_mismatch' }
         $selection = Read-SmallJson (Join-Path $ProductRoot 'control/deployment.json')
-        if ($selection.owner -ne $config.deviceId -or ($selection.pending -and $Action -ne 'DeploymentRecover') -or $selection.current -notmatch '^[a-f0-9]{64}$') { throw 'installation_selection_unavailable' }
+        if ($selection.owner -ne $config.deviceId -or $selection.current -notmatch '^[a-f0-9]{64}$') { throw 'installation_selection_unavailable' }
         $Source = Join-Path $ProductRoot ('packages/' + $selection.current)
-        $manifest = Verify-Package $Source $selection.current
+        if ($Action -ne 'Run') { $manifest = Verify-Package $Source $selection.current }
         # Node is an existing official reference. The normal program preflight
         # rechecks versions/protocols; this inventory does not freeze updates.
         $NodePath = $config.programs.node
@@ -119,7 +116,6 @@ try {
             $arguments = @('deploy','update','--root',$ProductRoot,'--source',$updateSource,'--manifest-sha256',$ManifestSha256)
         }
         'Rollback' { $arguments = @('deploy','rollback','--root',$ProductRoot,'--manifest-sha256',$ManifestSha256) }
-        'Recover' { $arguments = @('host','recover','--root',$ProductRoot,'--expected-run',$ExpectedRun,'--expected-state-sha256',$ExpectedStateSha256,'--expected-configuration-sha256',$ExpectedConfigurationSha256) }
         'DeploymentRecover' { $arguments = @('deploy','recover','--root',$ProductRoot) }
     }
     & $NodePath (Join-Path $Source 'endpoint.mjs') @arguments

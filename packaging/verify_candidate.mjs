@@ -5,6 +5,8 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { nativeInstalledFixture as installedFixture } from '../test-support/installed-fixture.mjs'
 
@@ -99,28 +101,24 @@ try {
   assert.equal(installed.officialComponentsChanged, false)
   assert.equal(JSON.parse(command(['deploy', 'install', '--root', root, '--source', candidate, '--manifest-sha256', summary.manifest_sha256], 0)).state, 'already_selected')
   checks.push('managed_program_install_is_repeatable_and_preserves_external_component_mapping')
-  // The real packaged foreground entry runs in observer mode, without fixture
-  // drivers, credentials, a runtime opt-in or any component execution.
-  const child = spawn(process.execPath, [entry, 'deploy', 'run', '--root', root], { cwd: sandbox, stdio: ['pipe', 'pipe', 'pipe'], shell: false })
-  let output = '', error = '', closed = false, stopSent = false
-  const done = new Promise(resolve => child.once('close', (code, signal) => { closed = true; resolve({ code, signal }) }))
-  const timer = setTimeout(() => child.kill(), 15000)
+  const run = spawn(process.execPath, [entry, 'deploy', 'run', '--root', root], { cwd: sandbox, stdio: ['pipe', 'pipe', 'pipe'] })
+  const exited = once(run, 'close')
+  const lines = createInterface({ input: run.stdout })
+  const deadline = setTimeout(() => run.kill(), 15000)
   try {
-    child.stdout.on('data', chunk => {
-      output += chunk
-      if (output.length > 65536) child.kill()
-      if (!stopSent && output.includes('"phase":"running"')) { stopSent = true; child.stdin.end('{"action":"stop"}\n') }
-    })
-    child.stderr.on('data', chunk => { error = (error + chunk).slice(-4096) })
-    child.on('error', e => { error = e.code })
-    const ended = await done
-    assert.deepEqual(ended, { code: 0, signal: null }, error)
-    const running = output.trim().split('\n').map(line => JSON.parse(line)).find(s => s.phase === 'running')
-    assert.ok(running); assert.equal(running.ready, false)
-    assert.equal(running.components, 'unavailable_unqualified')
-    assert.equal(running.componentLifecycle, null)
-  } finally { clearTimeout(timer); if (!closed) { child.kill(); await done } }
-  checks.push('selected_packaged_foreground_observer_starts_and_stops_without_starting_components')
+    for await (const line of lines) {
+      const state = JSON.parse(line)
+      if (state.attention !== 'runtime_input_missing') continue
+      assert.equal(state.phase, 'running')
+      assert.equal(state.components, 'unavailable_unqualified'); assert.equal(state.componentLifecycle, null)
+      run.stdin.end('{"action":"stop"}\n'); break
+    }
+    assert.deepEqual(await exited, [0, null])
+  } finally {
+    clearTimeout(deadline)
+    if (run.exitCode === null && run.signalCode === null) { run.kill(); await exited }
+  }
+  checks.push('selected_packaged_foreground_remains_observable_without_runtime')
   for (const [file, value] of originals) assert.equal(await fs.readFile(file, 'utf8'), value)
   checks.push('configuration_task_original_and_pi_config_bytes_preserved')
   const missing = path.join(sandbox, 'missing-component-config.json')

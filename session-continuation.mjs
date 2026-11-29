@@ -85,8 +85,8 @@ export async function producerSessionTransition(before, after, checkpoint) {
 
 // An archived producer transaction records what was confirmed at that time. It
 // cannot be re-verified against today's session.json byte for byte: the host
-// deletes the checkpoint before every start and recaptures it at the confirmed
-// stop, so each start/stop rewrites the official snapshot (lifecycle.mjs). What
+// clears the checkpoint on startup. The deployment transaction samples the
+// current session when it needs a checkpoint. What
 // the archive still proves is its own integrity — a well-formed ordinary
 // checkpoint, bound to the roots of the configuration it was taken under and to
 // the archived official config.toml — while an agent-bearing live session still

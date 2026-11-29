@@ -26,24 +26,28 @@ export async function resolvePiCatalogAuth({ config, providerId, provider, env =
   return headers
 }
 
-// The deployment supplies no model IDs or inferred capabilities. Both window
-// fields must agree when present. Input must be explicitly declared. Output
-// modality is not needed for Pi chat metadata; unknown max output is deferred.
+// Missing metadata does not remove an active model from the Magpie catalog.
+// Only explicitly usable metadata is projected here. Pi supplies its native defaults.
 export function projectMagpieCatalog(payload) {
   if (!payload || !Array.isArray(payload.data) || payload.has_more === true) throw Error('catalog_response_invalid')
   const models = [], gaps = [], seen = new Set()
   for (const row of payload.data) {
-    if (!row || typeof row.id !== 'string' || !row.id || seen.has(row.id)) throw Error('catalog_response_invalid')
+    if (!row || typeof row.id !== 'string' || !row.id.trim() || seen.has(row.id)) throw Error('catalog_response_invalid')
     seen.add(row.id)
     const contextWindow = row.context_window ?? row.context_length
     const input = row.modalities?.input
+    const model = { id: row.id }
     const missing = []
-    if (!positive(contextWindow) || row.context_window !== undefined && row.context_length !== undefined && row.context_window !== row.context_length) missing.push('context')
-    if (!positive(row.max_output_tokens)) missing.push('max_output_tokens')
-    if (typeof row.reasoning !== 'boolean') missing.push('reasoning')
-    if (!Array.isArray(input) || !input.includes('text') || input.some(x => x !== 'text' && x !== 'image')) missing.push('input')
-    if (missing.length) { gaps.push({ id: row.id, fields: missing }); continue }
-    models.push({ id: row.id, contextWindow, maxTokens: row.max_output_tokens, reasoning: row.reasoning, input })
+    if (positive(contextWindow) && (row.context_window === undefined || row.context_length === undefined || row.context_window === row.context_length)) model.contextWindow = contextWindow
+    else missing.push('context')
+    if (positive(row.max_output_tokens)) model.maxTokens = row.max_output_tokens
+    else missing.push('max_output_tokens')
+    if (typeof row.reasoning === 'boolean') model.reasoning = row.reasoning
+    else missing.push('reasoning')
+    if (Array.isArray(input) && input.includes('text') && input.every(value => value === 'text' || value === 'image')) model.input = [...new Set(input)]
+    else missing.push('input')
+    if (missing.length) gaps.push({ id: row.id, fields: missing })
+    models.push(model)
   }
   return { models, gaps }
 }
@@ -61,12 +65,8 @@ export function magpieCatalogBinding(providerId, { fetchCatalog = fetch, resolve
       effective.throwIfAborted()
       const response = await fetchCatalog(url, { method: 'GET', headers, signal: effective, redirect: 'error' })
       if (response.status !== 200) { await response.body?.cancel(); throw Error('catalog_unavailable') }
-      const chunks = []; let size = 0
-      for await (const chunk of response.body) {
-        size += chunk.length
-        if (size > 1024 * 1024) throw Error('catalog_response_oversized')
-        chunks.push(chunk)
-      }
+      const chunks = []
+      for await (const chunk of response.body) chunks.push(chunk)
       const projection = projectMagpieCatalog(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       discover.gaps = projection.gaps
       return projection.models

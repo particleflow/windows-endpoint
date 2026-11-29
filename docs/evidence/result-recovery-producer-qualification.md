@@ -27,7 +27,7 @@ The corrected receipt branch returns exactly:
 GET may persist the original ready proof. Exit0 does not establish committed
 delivery, an immutable server read or a Web/SDK/Harmony reference. The original
 committed ledger is still required. Windows transferCommand permits only its
-existing lifecycle-summary/advance-results/advance-snapshots actions; it does not
+existing lifecycle-summary/advance-results actions; it does not
 call recover-result or consume this stdout. The original project owner route
 remains responsible for authorization and original-task recovery preparation.
 External strict-enum consumers must understand the corrected scope, not retain
@@ -35,7 +35,8 @@ the historical misleading read_only value as a modern alias.
 
 ## Candidate and compatibility changes
 
-- dependencies and both producer workflow checkouts/build assertion pin 0813.
+- dependencies and both producer workflow checkouts/build assertion pinned 0813
+  at this source change.
 - New candidate producer_commit, bundled dependencies revision and producer
   SHA256SUMS source_commit must all be 0813, with actual EXE hashes matching both
   inventories. No new binary/hash or production qualification is claimed here.

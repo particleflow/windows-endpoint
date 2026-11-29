@@ -25,12 +25,12 @@ test('requested summary contract accepts explicit owner decisions without creati
 })
 
 test('actual 6ddf61d legacy JSON never becomes a lifecycle summary by inference', () => {
-  // These exact output shapes are emitted by cmd/transferqueue/main.go at the
-  // pinned producer commit. They carry no versioned due/auth decision contract.
+  // These output shapes were emitted by cmd/transferqueue/main.go before the
+  // versioned contract. They carry no versioned due/auth decision contract.
   for (const output of [
     { state: 'idle' },
-    { state: 'pending_or_unavailable', feedback_status: '' },
-    { state: 'busy', feedback_status: '' },
+    { state: 'pending_or_unavailable' },
+    { state: 'busy' },
     { storage: 'available', device_configuration: 'required', profile: 'native-profile-v1' },
   ]) assert.throws(() => parse(output), { code: 'transfer_lifecycle_contract_missing' })
 })
@@ -77,7 +77,7 @@ test('Go RFC3339Nano is retained exactly and rounded up for consumer wakes', () 
 })
 
 test('actual PR56 advance envelope projects decisions without claiming reference association', () => {
-  const value = { ...summary(), delivery_id: 'existing-delivery', phase: 'ready', offset: 7, admitted: true, associated: false, feedback_status: 'recorded',
+  const value = { ...summary(), delivery_id: 'existing-delivery', phase: 'ready', offset: 7, admitted: true, associated: false,
     reference: { delivery_id: 'existing-delivery', operation_id: 'existing-operation', bot_id: 'existing-bot', content_hash: 'a'.repeat(64), size_bytes: 7, mime: 'text/plain' } }
   assert.deepEqual(parseAdvanceDecision(JSON.stringify(value), now), summary())
   assert.throws(() => parseLifecycleSummary(JSON.stringify(value), now))
@@ -88,7 +88,7 @@ test('actual PR56 advance envelope projects decisions without claiming reference
 })
 
 test('metadata registration is a boolean envelope field, not a delivery or scheduling state', () => {
-  const value = { ...summary({ state: 'due' }), delivery_id: 'original-delivery', phase: 'queued', offset: 0, registered: true, admitted: false, associated: false, feedback_status: 'recorded' }
+  const value = { ...summary({ state: 'due' }), delivery_id: 'original-delivery', phase: 'queued', offset: 0, registered: true, admitted: false, associated: false }
   assert.deepEqual(parseAdvanceDecision(JSON.stringify(value), now), summary({ state: 'due' }))
   assert.deepEqual(parseAdvanceDecision(JSON.stringify({ ...value, registered: false, admitted: true }), now), summary({ state: 'due' }))
   const { registered, ...legacy } = value
@@ -101,7 +101,7 @@ test('metadata registration is a boolean envelope field, not a delivery or sched
 test('disk capacity wait requires the producer deadline without weakening other failure classes', () => {
   const waiting = summary({ state: 'waiting', error_class: 'capacity', next_due_at: '2026-10-22T18:05:00Z' })
   assert.deepEqual(parse(waiting), waiting)
-  assert.deepEqual(parseAdvanceDecision(JSON.stringify({ ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 8388608, admitted: true, associated: false, feedback_status: 'recorded' }), now), waiting)
+  assert.deepEqual(parseAdvanceDecision(JSON.stringify({ ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 8388608, admitted: true, associated: false }), now), waiting)
   for (const next_due_at of [null, '2026-10-22T18:00:00Z']) assert.throws(() => parse({ ...waiting, next_due_at }))
   for (const error_class of ['authentication', 'permission', 'configuration', 'target_drift', 'unknown']) assert.throws(() => parse({ ...waiting, error_class }))
 })
@@ -114,16 +114,9 @@ test('target_drift is a named refusal class, never attached to runnable work', (
   for (const state of ['due', 'idle', 'waiting']) assert.throws(() => parse(summary({ state, error_class: 'target_drift' })))
 })
 
-test('missing legacy feedback is unknown and cannot imply recorded or not-applicable', () => {
-  const value = { ...summary({ state: 'due' }), delivery_id: 'original', phase: 'queued', offset: 0, admitted: true, associated: false }
-  for (const patch of [{}, { feedback_status: '' }]) assert.throws(() => parseAdvanceDecision(JSON.stringify({ ...value, ...patch }), now), { code: 'transfer_feedback_unknown' })
-  assert.throws(() => parseAdvanceDecision(JSON.stringify({ ...value, feedback_status: 'unavailable' }), now), { code: 'transfer_feedback_unavailable' })
-  assert.throws(() => parseAdvanceDecision(JSON.stringify({ ...value, feedback_status: 'unknown' }), now), { code: 'transfer_lifecycle_contract_invalid' })
-})
-
-test('pinned inbound not-applicable bypasses only feedback and preserves lifecycle and identity checks', () => {
+test('inbound download decisions preserve lifecycle and identity checks', () => {
   const waiting = summary({ state: 'waiting', error_class: 'transient', next_due_at: '2026-10-22T18:05:00Z' })
-  const value = { ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 0, admitted: true, associated: false, feedback_status: 'not_applicable' }
+  const value = { ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 0, admitted: true, associated: false }
   assert.deepEqual(parseAdvanceDecision(JSON.stringify(value), now), waiting)
   for (const patch of [{ next_due_at: null }, { offset: -1 }, { associated: 'true' }, { reference: { delivery_id: 'another' } }]) {
     assert.throws(() => parseAdvanceDecision(JSON.stringify({ ...value, ...patch }), now))
@@ -131,7 +124,7 @@ test('pinned inbound not-applicable bypasses only feedback and preserves lifecyc
 })
 
 const snapshotEnvelope = overrides => ({ advance_scope: 'retained_upload_snapshots', delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, registered: false, associated: false, ...overrides })
-test('62d snapshot-only envelopes are separate from lifecycle and advisory feedback', () => {
+test('62d snapshot-only envelopes are separate from the lifecycle contract', () => {
   const idle = { state: 'idle', advance_scope: 'retained_upload_snapshots' }
   assert.equal(parseSnapshotAdvance(JSON.stringify(idle), 0).state, 'idle')
   assert.equal(parseSnapshotAdvance(JSON.stringify(snapshotEnvelope()), 0).state, 'advanced')
@@ -144,7 +137,7 @@ for (const [name, value, status] of [
   ['missing scope', { delivery_id: 'original' }, 0],
   ['registered source', snapshotEnvelope({ registered: true }), 0],
   ['unadmitted source', snapshotEnvelope({ admitted: false }), 0],
-  ['unexpected feedback', snapshotEnvelope({ feedback_status: 'recorded' }), 0],
+  ['unexpected field', snapshotEnvelope({ unexpected_field: 'x' }), 0],
   ['association without reference', snapshotEnvelope({ associated: true }), 0],
   ['mismatched reference', snapshotEnvelope({ associated: true, reference: { bot_id: 'bot', operation_id: 'operation', delivery_id: 'other', content_hash: 'a'.repeat(64), size_bytes: 3, mime: 'text/plain' } }), 0],
   ['idle with nonzero exit', { state: 'idle', advance_scope: 'retained_upload_snapshots' }, 1],

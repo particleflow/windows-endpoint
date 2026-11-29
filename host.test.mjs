@@ -1,11 +1,14 @@
+import { stopHost } from './test-support/child-exit-deadline.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import mutableFs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { fork, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { deploymentReferences } from './deployment.mjs'
 import { acquireLeases, leaseKeys } from './lifecycle.mjs'
@@ -25,8 +28,8 @@ async function fixture(t, configured = false) {
   if (configured) { await fs.mkdir(path.dirname(configFile)); await fs.writeFile(configFile, JSON.stringify(config)) }
   return { root, config, configFile, stateDirectory: path.join(root, 'data/endpoint'), statusFile: path.join(root, 'data/endpoint/host-status.json') }
 }
-function launch(t, f, scenario = null) {
-  const options = { stdio: ['pipe', 'pipe', 'pipe', ...(scenario === null ? [] : ['ipc'])], execArgv: [] }
+function launch(t, f, scenario = null, execArgv = []) {
+  const options = { stdio: ['pipe', 'pipe', 'pipe', ...(scenario === null ? [] : ['ipc'])], execArgv }
   const child = scenario === null ? spawn(process.execPath, [endpoint, 'host', 'run', '--root', f.root], options) : fork(worker, [f.root, scenario], options)
   const statuses = [], events = []
   let stdout = '', stderr = '', buffer = '', exited = false
@@ -52,9 +55,279 @@ function launch(t, f, scenario = null) {
   return { child, statuses, events, done, waitFor, command: action => child.stdin.write(`${JSON.stringify({ action })}\n`),
     fixture: action => child.send({ fixture: action }), stdout: () => stdout, stderr: () => stderr }
 }
+test('T3 consecutive failed probes rebuild Herdr in the same running host', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'observation-recheck')
+  const first = await syntheticRunning(p)
+  const starts = () => p.events.filter(e => e.event === 'component_started' && e.component === 'herdr')
+  await p.waitFor(() => starts().length === 2)
+  p.fixture('allow_observation')
+  await p.waitFor(() => p.events.some(e => e.event === 'observation_available'))
+  await p.waitFor(() => p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length === 2)
+  p.command('status')
+  await p.waitFor(() => p.statuses.some(s => s.pid === first.pid && s.phase === 'running' && s.connection === 'online_snapshot'))
+  const current = await readHostStatus(f.root)
+  assert.equal(current.pid, p.child.pid)
+  assert.equal(current.runId, first.runId)
+  assert.equal(current.phase, 'running')
+  assert.notEqual(starts()[0].pid, starts()[1].pid)
+  assert.equal((await stop(p)).code, 0)
+})
+
+test('T7 startup clears a stale request and a fresh request stops the owner cleanly', async t => {
+  const f = await fixture(t, true), marker = path.join(f.stateDirectory, 'stop-request.json')
+  await fs.mkdir(f.stateDirectory, { recursive:true }); await fs.writeFile(marker, JSON.stringify({issuedAt:Date.now()}))
+  const p = launch(t, f, 'normal'); await syntheticRunning(p)
+  try {
+    await assert.rejects(fs.stat(marker), {code:'ENOENT'})
+    await fs.writeFile(marker, JSON.stringify({issuedAt:Date.now()}))
+    await p.waitFor(() => p.child.exitCode !== null)
+    assert.equal((await p.done).code, 0)
+    assert.equal(JSON.parse(await fs.readFile(path.join(f.stateDirectory, 'lifecycle.json'))).phase, 'stopped')
+    for (const {pid} of p.events.filter(e => e.event === 'component_started')) assert.throws(() => process.kill(pid, 0), {code:'ESRCH'})
+  } finally { if (p.child.exitCode === null) await stop(p) }
+})
+
+test('T12 startup consumes a request created after lease acquisition before cleanup', async t => {
+  const f = await fixture(t, true)
+  const host = new ForegroundHost({ root: f.root })
+  const acquire = host.acquireHost.bind(host)
+  host.acquireHost = async () => {
+    await acquire()
+    await fs.writeFile(host.stopFile, JSON.stringify({issuedAt:Date.now()}), {flag:'wx'})
+  }
+  try {
+    await host.start()
+    assert.equal(host.stopRequested, true)
+    assert.equal(host.attention ?? null, null)
+    assert.equal(host.phase, 'stopped')
+  } finally { if (host.release) await host.stop() }
+})
+
+test('T12 startup judges the renamed request using its own issuedAt', async t => {
+  const f = await fixture(t, true), host = new ForegroundHost({root:f.root})
+  const moved = path.join(f.stateDirectory, `stop-request-${host.runId}.json`)
+  await fs.mkdir(f.stateDirectory, {recursive:true})
+  await fs.writeFile(host.stopFile, JSON.stringify({issuedAt:Date.now()+60000}))
+  await fs.utimes(host.stopFile, new Date(host.runStart + 1000), new Date(host.runStart + 1000))
+  const rename = mutableFs.rename
+  let captured = false
+  mutableFs.rename = async (from, to) => {
+    await rename(from, to)
+    if (from !== host.stopFile || to !== moved) return
+    captured = true
+    await fs.writeFile(host.stopFile, JSON.stringify({issuedAt:Date.now()}), {flag:'wx'})
+    await fs.utimes(host.stopFile, new Date(0), new Date(0))
+  }
+  syncBuiltinESMExports()
+  try {
+    const failure = await host.start().then(() => null, error => error)
+    assert.equal(captured, true, 'startup must rename the request to its run-specific path')
+    assert.ifError(failure)
+    assert.equal(host.stopRequested, true)
+    await assert.rejects(fs.stat(moved), {code:'ENOENT'})
+  } finally {
+    mutableFs.rename = rename
+    syncBuiltinESMExports()
+    if (host.release) await host.stop()
+  }
+})
+
+test('T12 running owner consumes the request before component shutdown', async t => {
+  const f = await fixture(t, true), host = new ForegroundHost({root:f.root})
+  let presentAtStop
+  const runtime = { start:async () => {}, stop:async () => {
+    presentAtStop = await fs.stat(host.stopFile).then(() => true, error => {
+      if (error.code === 'ENOENT') return false
+      throw error
+    })
+  }, snapshot:() => ({phase:'running', attention:null, cleanupAttention:null, journal:'observed', restartsInWindow:0, transfer:null}) }
+  host.createTestRuntime = async () => runtime
+  try {
+    await host.start()
+    await fs.writeFile(host.stopFile, JSON.stringify({issuedAt:Date.now()}), {flag:'wx'})
+    const trigger = await host.tick()
+    assert.equal(trigger, 'stop_requested')
+    await host.stop()
+    assert.equal(presentAtStop, false, 'request still present when component shutdown began')
+  } finally { if (host.release) await host.stop() }
+})
+
+test('T8 stop during preflight creates a request before the first current status', async t => {
+  const {programDeploymentMain} = await import('./program-deployment.mjs')
+  const f = await fixture(t,true), p = launch(t,f,'early-input')
+  await p.waitFor(() => p.events.some(e => e.event === 'config_waiting'))
+  const command = programDeploymentMain(['stop','--root',f.root])
+  try {
+    const marker = path.join(f.stateDirectory,'stop-request.json')
+    let present = false
+    for (let i=0;i<50&&!present;i++) {
+      present = await fs.stat(marker).then(() => true, e => {if(e.code === 'ENOENT') return false; throw e})
+      if (!present) await sleep(20)
+    }
+    assert.ok(present,'maintenance command returned without creating a request for the preflight owner')
+    p.fixture('release_config')
+    assert.equal((await p.done).code,0)
+    assert.equal((await command).phase,'stopped')
+    assert.equal(p.events.some(e => e.event === 'component_started'),false)
+  } finally {
+    if (p.child.connected) { p.command('stop'); p.fixture('release_config') }
+    await command
+  }
+})
+
+test('T8 concurrent maintenance commands remove a late request after both return', async t => {
+  const {programDeploymentMain} = await import('./program-deployment.mjs')
+  const f = await fixture(t, true), p = launch(t, f, 'concurrent-stop')
+  await syntheticRunning(p)
+  const marker = path.join(f.stateDirectory, 'stop-request.json')
+  const args = ['stop','--root',f.root], commands = []
+  const rename = mutableFs.rename
+  let attempts = 0
+  mutableFs.rename = async (from,to) => {
+    await rename(from,to); if(to===marker) attempts++
+  }
+  syncBuiltinESMExports()
+  try {
+    commands.push(programDeploymentMain(args))
+    await p.waitFor(() => p.events.some(e => e.event === 'stopping_connector'))
+    commands.push(programDeploymentMain(args))
+    await p.waitFor(() => attempts === 2)
+    p.fixture('release_ready')
+    assert.equal((await p.done).code, 0)
+    for (const result of await Promise.all(commands)) assert.equal(result.phase, 'stopped')
+    await assert.rejects(fs.stat(marker), {code:'ENOENT'})
+  } finally {
+    mutableFs.rename = rename
+    syncBuiltinESMExports()
+    if (p.child.connected) p.fixture('release_ready')
+    if (p.child.exitCode === null) await stop(p)
+    await Promise.allSettled(commands)
+  }
+})
+
+for (const owner of ['maintenance command','deployment transaction']) test(`S14 older stop survives ${owner} without stopping the next host`, async t => {
+  const {programDeploymentMain} = await import('./program-deployment.mjs')
+  const f = await fixture(t,true), marker=path.join(f.stateDirectory,'stop-request.json')
+  await fs.mkdir(f.stateDirectory,{recursive:true})
+  const run = () => programDeploymentMain(['stop','--root',f.root])
+  const entered=Promise.withResolvers(), resume=Promise.withResolvers(), published=Promise.withResolvers()
+  const stat=mutableFs.lstat, rename=mutableFs.rename
+  let firstRead=true, release, first, second, host
+  mutableFs.lstat=async(file,...args)=>{
+    if(owner==='maintenance command' && firstRead && file===path.join(f.stateDirectory,'lifecycle.json')) {firstRead=false;entered.resolve();await resume.promise}
+    return stat(file,...args)
+  }
+  mutableFs.rename=async(from,to)=>{await rename(from,to);if(to===marker)published.resolve()}
+  syncBuiltinESMExports()
+  try {
+    if(owner==='maintenance command'){first=run();await entered.promise}
+    else release=await acquireLeases([`deployment:${f.root}`,`host:${f.root}`],f.stateDirectory)
+    let finished=false
+    second=run().finally(()=>{finished=true})
+    for(let i=0;i<40;i++){if(await Promise.race([published.promise.then(()=>true),sleep(10,false)]))break}
+    const request=JSON.parse(await fs.readFile(marker,'utf8'))
+    assert.deepEqual(Object.keys(request),['issuedAt']);assert.ok(Number.isSafeInteger(request.issuedAt));assert.equal(finished,false)
+    if(release){
+      await sleep(5);await release();release=null
+      host=new ForegroundHost({root:f.root});await host.acquireHost()
+      assert.ok(host.runStart>request.issuedAt);assert.equal(await host.consumeRequest(true),false)
+      assert.equal(finished,false);await host.release();host.release=null
+    }
+    resume.resolve();for(const result of await Promise.all([first,second].filter(Boolean)))assert.deepEqual(result,{phase:'stopped',attention:null})
+    await assert.rejects(fs.stat(marker),{code:'ENOENT'})
+    const p=launch(t,f,'normal');await syntheticRunning(p);assert.equal((await stop(p)).code,0)
+  } finally {resume.resolve();await release?.();await host?.release?.();await Promise.allSettled([first,second]);mutableFs.lstat=stat;mutableFs.rename=rename;syncBuiltinESMExports()}
+})
+
+test('T8 deploy stop waits for the owner and reports the final ledger on repeat', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'normal'); await syntheticRunning(p)
+  const invoke = () => new Promise((resolve, reject) => {
+    const cli = spawn(process.execPath, [endpoint,'deploy','stop','--root',f.root], {stdio:['ignore','pipe','ignore']})
+    let text = ''; cli.stdout.on('data', chunk => { text += chunk }); cli.once('error', reject)
+    cli.once('exit', code => resolve({code,text}))
+  })
+  try {
+    for (let i = 0; i < 2; i++) {
+      const {code,text} = await invoke(); assert.equal(code, 0, text)
+      const reported = JSON.parse(text.trim()); assert.equal(reported.phase,'stopped'); assert.equal(reported.attention,null)
+      assert.throws(() => process.kill(p.child.pid, 0), {code:'ESRCH'})
+    }
+  } finally { if (p.child.exitCode === null) await stop(p) }
+})
+
+for (const [id, fault] of [['T1','kill-error'],['T2','kill-pending']]) test(`${id} rebuild survives ${fault}`, async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'normal'), first = await syntheticRunning(p)
+  const started = component => p.events.filter(e => e.event === 'component_started' && e.component === component)
+  try {
+    p.fixture({inject:fault})
+    if (id === 'T2') {
+      await p.waitFor(() => p.events.some(e => e.event === 'kill_pending'))
+      await p.waitFor(() => p.events.some(e => e.event === 'tick_during_kill'))
+      assert.equal(started('herdr').length, 1); p.fixture('exit_herdr')
+    }
+    await p.waitFor(() => started('herdr').length === 2 && started('connector').length === 2)
+    const status = await readHostStatus(f.root); assert.equal(status.pid, first.pid); assert.equal(status.phase, 'running')
+    if (id === 'T2') {
+      p.fixture('resume-kill')
+      const file = path.join(f.root,'logs','endpoint-host',`${first.runId}.jsonl`)
+      let raw
+      for (let i=0;i<50;i++) { raw = await fs.readFile(file,'utf8'); if (raw.includes('"EIO"')) break; await sleep(20) }
+      assert.ok(raw.includes('"EIO"'), 'late failure of the kill command must reach the run log')
+      checkDiagnostic(raw,'kill','fixture late kill failure','fixture-herdr')
+    }
+    if (id === 'T1') {
+      const lines = await fs.readFile(path.join(f.root,'logs','endpoint-host',`${first.runId}.jsonl`),'utf8')
+      checkDiagnostic(lines,'kill','fixture stop failed','fixture-herdr')
+    }
+  } finally {
+    if (p.child.connected) p.fixture('resume-kill')
+    if (p.child.exitCode === null) await stop(p)
+  }
+})
+
+test('T12 transfer I/O reaches the host with its source intact', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'transfer-source-io'), first = await syntheticRunning(p)
+  const log = path.join(f.root, 'logs', 'endpoint-host', `${first.runId}.jsonl`)
+  try {
+    p.fixture({inject:'io'})
+    let raw
+    for (let i=0;i<50;i++) { raw = await fs.readFile(log,'utf8'); if (raw.includes('"EIO"')) break; await sleep(20) }
+    checkDiagnostic(raw,'read','fixture transfer read','fixture-transfer')
+    assert.equal((await readHostStatus(f.root)).phase,'running')
+    assert.equal((await stop(p)).code,0)
+  } finally { if (p.child.connected && p.child.exitCode === null) await stop(p) }
+})
+
+for (const fault of ['status-write','log-write']) test(`T9 ${fault} is recorded and subsequent work succeeds`, async t => {
+  const f = await fixture(t,true), p = launch(t,f,'write-failure'), first = await syntheticRunning(p)
+  const logFile = path.join(f.root,'logs','endpoint-host',`${first.runId}.jsonl`)
+  try {
+    p.fixture({inject:fault}); await p.waitFor(() => p.events.some(e => e.event === 'injected' && e.kind === fault))
+    if (fault === 'log-write') {
+      await poll(async () => { const current = await readHostStatus(f.root); return current.phase === 'running' && current.log !== 'recording' })
+    } else {
+      await poll(async () => { const log = await fs.readFile(logFile,'utf8'); if (!log.includes('EIO')) return false; checkDiagnostic(log,'write','fixture write failed',fault === 'status-write' ? 'fixture-status' : 'fixture-ledger'); return true })
+    }
+    p.fixture({status:{state:'connecting'}})
+    await poll(async () => (await readHostStatus(f.root)).connection === 'connecting')
+    assert.equal((await readHostStatus(f.root)).pid, first.pid)
+  } finally { if (p.child.exitCode === null) await stop(p) }
+  async function poll(check) {
+    await p.waitFor(() => p.child.exitCode !== null || p.events.some(e => e.event === 'injected'))
+    const end = Date.now() + 2500
+    while (Date.now() < end && p.child.exitCode === null) { if (await check()) return; await sleep(20) }
+    assert.fail(`missing ${fault} observation (host exit ${p.child.exitCode})`)
+  }
+})
+
+function checkDiagnostic(raw, syscall, message, privatePath) {
+  const row = raw.trim().split('\n').map(line => JSON.parse(line)).find(row => row.code === 'EIO')
+  assert.equal(row.syscall,syscall); assert.equal(row.name,'Error'); assert.match(row.frame,/^test-support\/host-runtime\.mjs:\d+$/)
+  assert.ok(!raw.includes(message) && !raw.includes(privatePath))
+}
 const running = p => p.waitFor(() => p.statuses.find(s => s.phase === 'running'))
 const attention = (p, code) => p.waitFor(() => p.statuses.find(s => s.attention === code))
-async function stop(p) { p.command('stop'); return p.done }
+function stop(p) { return stopHost(p.child, p.done) }
 async function syntheticRunning(p) {
   const s = await running(p)
   // Host liveness alone is not evidence that the fixture acquired its leases.
@@ -68,8 +341,8 @@ test('public observer accepts explicit external installation/config roots withou
   const f = await installedFixture(t), root = path.join(f.base, 'host-root')
   await fs.mkdir(path.join(root, 'config'), { recursive: true })
   await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(f.config))
-  const p = launch(t, { root }), s = await running(p)
-  assert.equal(s.configuration, 'loaded'); assert.equal(s.attention, null)
+  const p = launch(t, { root }), s = await attention(p,'runtime_input_missing')
+  assert.equal(s.configuration, 'loaded'); assert.equal(s.attention, 'runtime_input_missing')
   assert.equal(s.componentLifecycle, null); assert.equal(s.components, 'unavailable_unqualified')
   assert.equal(s.ready, false)
   assert.equal(await fs.readFile(path.join(f.config.piConfigDir, 'auth.json'), 'utf8'), 'SYNTHETIC UNREAD PI CONFIG')
@@ -87,49 +360,50 @@ test('retired implicit Herdr mapping cannot start through the public foreground 
   const p = launch(t, { root })
   await attention(p, 'legacy_execution_retired')
   assert.equal(p.statuses.some(s => s.components === 'verified_local'), false)
-  assert.equal((await stop(p)).code, 2)
+  assert.equal((await stop(p)).code, 0)
   assert.equal(await fs.readFile(binary, 'utf8'), 'INERT MUST NEVER RUN')
 })
 
 test('public foreground entry stays observable with missing config, enforces one host, and stops cleanly', async t => {
-  const f = await fixture(t)
-  const p = launch(t, f)
-  const s = await running(p)
-  assert.equal(s.configuration, 'missing'); assert.equal(s.attention, 'host_configuration_missing')
-  assert.equal(s.ready, false); assert.equal(s.components, 'unavailable_unqualified')
-  assert.equal(s.evidence, 'host_process_only')
-  assert.equal(s.control, 'stdin_open')
+  const missing = await fixture(t), first = launch(t,missing)
+  await attention(first,'host_configuration_missing'); assert.equal((await stop(first)).code,0)
+  const f = await fixture(t,true), p = launch(t,f,'normal'), s = await syntheticRunning(p)
   const second = launch(t, f)
   assert.equal((await second.done).code, 2)
   assert.ok(second.statuses.some(x => x.attention === 'endpoint_already_owned'))
   assert.equal((await readHostStatus(f.root)).runId, s.runId)
-  p.command('status'); await p.waitFor(() => p.statuses.filter(x => x.runId === s.runId).length >= 3)
+  const count = p.statuses.length; p.command('status'); await p.waitFor(() => p.statuses.slice(count).some(x => x.runId === s.runId))
   assert.equal((await stop(p)).code, 0)
   assert.equal((await readHostStatus(f.root)).phase, 'stopped')
   const legacy = JSON.parse(await fs.readFile(f.statusFile, 'utf8'))
   delete legacy.control
   await fs.writeFile(f.statusFile, JSON.stringify(legacy))
   assert.equal((await readHostStatus(f.root)).control, 'unverified')
-  const next = launch(t, f); assert.notEqual((await running(next)).runId, s.runId); await stop(next)
+  const next = launch(t, f,'normal'); assert.notEqual((await running(next)).runId, s.runId); await stop(next)
 })
 
-test('loaded config and absent bundle/authorization remain unavailable, with bounded local diagnostics', async t => {
+test('loaded config and absent bundle/authorization remain unavailable, with local diagnostics', async t => {
   const f = await fixture(t, true)
   await fs.mkdir(f.config.agenvoConfigDir)
   const credential = path.join(f.config.agenvoConfigDir, 'credentials.json')
   await fs.writeFile(credential, 'SYNTHETIC-CREDENTIAL-MUST-NOT-BE-READ')
   await fs.writeFile(path.join(f.config.agenvoConfigDir, 'status.json'), JSON.stringify({ deviceId: f.config.deviceId, updatedAt: Date.now(), state: 'offline', lastError: 'handshake_401', private: 'NEVER-ECHO-STATUS-PAYLOAD' }))
   const p = launch(t, f)
-  const s = await running(p)
+  const s = await attention(p,'runtime_input_missing')
   assert.equal(s.configuration, 'loaded'); assert.equal(s.components, 'unavailable_missing')
   assert.equal(s.connection, 'unverified'); assert.equal(s.ready, false)
   const report = spawnSync(process.execPath, [endpoint, 'host', 'status', '--root', f.root], { encoding: 'utf8' })
   assert.equal(report.status, 0)
   assert.equal(JSON.parse(report.stdout).observation, 'cached')
-  await stop(p)
+  assert.equal((await stop(p)).code,0)
   const files = await fs.readdir(path.join(f.root, 'logs/endpoint-host'))
+  assert.equal(files.length, 1)
+  const status = await readHostStatus(f.root)
+  const row = JSON.parse((await fs.readFile(path.join(f.root,'logs/endpoint-host',files[0]),'utf8')).split('\n')[0])
+  assert.equal(row.runId, status.runId)
+  const { recoveryRunStart } = await import('./host-recovery.mjs')
+  assert.equal(await recoveryRunStart(path.join(f.root,'logs/endpoint-host'),status), row.at)
   const log = await fs.readFile(path.join(f.root, 'logs/endpoint-host', files[0]), 'utf8')
-  assert.ok(Buffer.byteLength(log) <= 65536)
   assert.equal((p.stdout() + p.stderr() + log).includes('SYNTHETIC-CREDENTIAL'), false)
   assert.equal((p.stdout() + p.stderr() + log).includes('NEVER-ECHO'), false)
   assert.equal((p.stdout() + p.stderr() + log).includes(f.root), false)
@@ -143,11 +417,11 @@ test('a complete inert bundle inventory never activates unqualified public compo
   await fs.rename(bundle.directory, config.bundleRoot)
   await fs.writeFile(f.configFile, JSON.stringify(config))
   const p = launch(t, f)
-  const s = await running(p)
+  const s = await attention(p,'runtime_input_missing')
   assert.equal(s.configuration, 'loaded'); assert.equal(s.components, 'unavailable_unqualified')
   assert.equal(s.componentLifecycle, null); assert.equal(s.transfer, 'not_included_pending_qualification')
   assert.equal(s.evidence, 'host_process_only'); assert.equal(s.ready, false)
-  await stop(p)
+  assert.equal((await stop(p)).code, 0)
   await assert.rejects(fs.lstat(path.join(f.stateDirectory, 'lifecycle.json')), { code: 'ENOENT' })
 })
 
@@ -158,17 +432,8 @@ test('public entry rejects a retired explicit-review request without starting co
   const p = launch(t, f)
   const s = await attention(p, 'legacy_execution_retired')
   assert.equal(s.componentLifecycle, null); assert.equal(s.ready, false)
-  assert.equal((await stop(p)).code, 2)
+  assert.equal((await stop(p)).code, 0)
   assert.equal(await fs.readFile(file, 'utf8'), raw)
-})
-
-test('adding explicit activation to a running observer requires restart and never hot-starts', async t => {
-  const f = await fixture(t, true), p = launch(t, f)
-  await running(p)
-  await fs.writeFile(path.join(f.root, 'config/runtime.json'), JSON.stringify({ schema: 1, mode: 'explicit-review', manifestSha256: f.config.manifestSha256, transfer: 'existing-queue' }))
-  const s = await attention(p, 'host_configuration_changed')
-  assert.equal(s.configuration, 'changed_restart_required'); assert.equal(s.componentLifecycle, null)
-  assert.equal((await stop(p)).code, 2)
 })
 
 test('a retired linked authorization directory is ignored without reading foreign status', async t => {
@@ -178,107 +443,82 @@ test('a retired linked authorization directory is ignored without reading foreig
   await fs.writeFile(path.join(foreign, 'status.json'), 'PRIVATE-FOREIGN-STATUS')
   await fs.symlink(foreign, f.config.agenvoConfigDir, process.platform === 'win32' ? 'junction' : 'dir')
   const p = launch(t, f)
-  const s = await running(p)
-  assert.equal(s.attention, null); assert.equal(s.connection, 'unverified'); assert.equal(s.componentLifecycle, null)
+  const s = await attention(p,'runtime_input_missing')
+  assert.equal(s.attention, 'runtime_input_missing'); assert.equal(s.connection, 'unverified'); assert.equal(s.componentLifecycle, null)
   assert.equal((await stop(p)).code, 0)
   assert.equal(p.stdout().includes('PRIVATE-FOREIGN'), false)
   assert.equal(await fs.readFile(path.join(foreign, 'status.json'), 'utf8'), 'PRIVATE-FOREIGN-STATUS')
 })
 
-test('invalid configuration and changed configuration never start or reload components', async t => {
+test('invalid configuration stays observable without starting components', async t => {
   const f = await fixture(t, true)
   await fs.writeFile(f.configFile, '{"private":"PRIVATE-CONFIG-TEXT"}')
-  const bad = launch(t, f)
-  assert.equal((await running(bad)).attention, 'host_configuration_invalid')
-  assert.equal((await stop(bad)).code, 2)
-  assert.equal(bad.stdout().includes('PRIVATE-CONFIG'), false)
-  await fs.writeFile(f.configFile, JSON.stringify(f.config))
   const p = launch(t, f)
-  await running(p)
-  await fs.writeFile(f.configFile, JSON.stringify({ ...f.config, session: 'changed' }))
-  await attention(p, 'host_configuration_changed')
-  assert.equal(p.statuses.at(-1).configuration, 'changed_restart_required')
-  assert.equal(p.statuses.at(-1).components, 'unavailable_missing')
-  assert.equal((await stop(p)).code, 2)
+  const state = await attention(p, 'host_configuration_invalid')
+  assert.equal(state.componentLifecycle, null)
+  assert.equal((await stop(p)).code, 0)
+  assert.equal(p.stdout().includes('PRIVATE-CONFIG'), false)
 })
 
-test('stdin accepts only local status/stop, rejects arbitrary commands and oversized input without echo', async t => {
-  for (const input of ['{"action":"execute","command":"PRIVATE-ARBITRARY"}\n', 'PRIVATE-OVERSIZED'.repeat(100)]) {
-    const f = await fixture(t)
-    const p = launch(t, f); await running(p)
-    p.child.stdin.write(input)
-    assert.equal((await p.done).code, 2)
-    assert.ok(p.statuses.some(s => s.attention === 'host_control_input_invalid'))
-    assert.equal(p.stdout().includes('PRIVATE-'), false)
-  }
+for (const [name, input] of [['invalid JSON','{bad}\n'], ['unknown action','{"action":"other"}\n']]) test(`T12 observer ${name} preserves the same running owner`, async t => {
+  const f = await fixture(t,true), p = launch(t,f,'normal'), first = await syntheticRunning(p)
+  const count = p.statuses.length
+  p.child.stdin.write(input + '{"action":"status"}\n')
+  try {
+    await p.waitFor(() => p.statuses.slice(count).some(s => s.runId === first.runId && s.phase === 'running' && !s.attention))
+    assert.equal((await stop(p)).code, 0)
+  } finally { if (p.child.exitCode === null && p.child.connected) await stop(p) }
 })
 
-for (const [name, input] of [
-  ['invalid', '{"action":"execute","command":"PRIVATE-EARLY"}\n'],
-  ['oversized', 'PRIVATE-EARLY'.repeat(100)],
-  ['invalid after clean stop request', '{"action":"stop"}\n{"action":"execute"}\n'],
-]) test(`startup ${name} input remains a failure after missing-config observation`, async t => {
-  const f = await fixture(t)
-  const p = launch(t, f, 'early-input')
-  await p.waitFor(() => p.events.find(e => e.event === 'config_waiting'))
-  p.child.stdin.write(input)
-  await p.waitFor(() => p.statuses.find(s => s.phase === 'stopping'))
-  p.fixture('release_config')
-  assert.equal((await p.done).code, 2)
-  const s = await readHostStatus(f.root)
-  assert.equal(s.configuration, 'missing')
-  assert.equal(s.attention, 'host_control_input_invalid')
-  assert.equal(p.stdout().includes('PRIVATE-EARLY'), false)
-  assert.equal(p.events.some(e => e.event === 'component_started' || e.event === 'transfer_action'), false)
+test('observer diagnostics omit private input and preserve a clean explicit stop', async t => {
+  const f=await fixture(t,true),p=launch(t,f,'normal'),s=await syntheticRunning(p)
+  p.child.stdin.write('SYNTHETIC-PRIVATE-INPUT\n')
+  const result=await stop(p);assert.equal(result.code,0)
+  const raw=await fs.readFile(path.join(f.root,'logs/endpoint-host',`${s.runId}.jsonl`),'utf8')
+  const records=raw.trim().split('\n').map(JSON.parse)
+  assert.ok(records.some(r=>r.code==='host_control_input_invalid'))
+  assert.equal(records.find(r=>r.event==='foreground_result').stopTrigger,'stop_command')
+  assert.equal(records.every(r=>r.runId===s.runId),true);assert.equal(raw.includes('SYNTHETIC-PRIVATE-INPUT'),false)
 })
-
-test('inherited input closure drains host instead of leaving an orphan foreground process', async t => {
-  const f = await fixture(t)
-  const p = launch(t, f); await running(p)
-  p.child.stdin.end()
-  assert.equal((await p.done).code, 0)
-  assert.equal((await readHostStatus(f.root)).phase, 'stopped')
-})
-
-for (const trigger of ['stdin_eof', 'stop_command', 'invalid_input']) test(`same-run persistent diagnostic distinguishes ${trigger} without storing input`, async t => {
-  const f = await fixture(t, true), p = launch(t, f, 'normal'), s = await syntheticRunning(p)
-  if (trigger === 'stdin_eof') p.child.stdin.end()
-  else if (trigger === 'stop_command') p.command('stop')
-  else p.child.stdin.write('SYNTHETIC-PRIVATE-INPUT\n')
-  const result = await p.done
-  assert.equal(result.code, trigger === 'invalid_input' ? 2 : 0)
-  const raw = await fs.readFile(path.join(f.root, 'logs/endpoint-host', `${s.runId}.jsonl`), 'utf8')
-  const records = raw.trim().split('\n').map(line => JSON.parse(line))
-  const final = records.find(x => x.event === 'foreground_result')
-  assert.equal(final.returnCode, result.code); assert.equal(final.stopTrigger, trigger)
-  assert.equal(records.every(r => r.runId === s.runId), true)
-  assert.equal(raw.includes('SYNTHETIC-PRIVATE-INPUT'), false)
-  assert.ok(Buffer.byteLength(raw) <= 65536)
+for (const input of ['{"action":"execute","command":"PRIVATE-EARLY"}\n','PRIVATE-EARLY'.repeat(100)+'\n','{"action":"stop"}\n{"action":"execute"}\n']) test(`early observer input preserves missing configuration (${input.length})`, async t=>{
+  const f=await fixture(t),p=launch(t,f,'early-input');await p.waitFor(()=>p.events.some(e=>e.event==='config_waiting'))
+  p.child.stdin.write(input,()=>p.fixture('release_config')); if (!input.includes('"stop"')) await attention(p,'host_configuration_missing');
+  assert.equal((await stop(p)).code,0);assert.equal(p.stdout().includes('PRIVATE-EARLY'),false)
+  assert.equal(p.events.some(e=>e.event==='component_started'||e.event==='transfer_action'),false)
 })
 
 test('closing the foreground output is recorded separately from a clean stdin stop', async t => {
   const f = await fixture(t, true), p = launch(t, f, 'normal'), s = await syntheticRunning(p)
   p.child.stdout.destroy(); p.command('status')
-  assert.equal((await p.done).code, 2)
-  const raw = await fs.readFile(path.join(f.root, 'logs/endpoint-host', `${s.runId}.jsonl`), 'utf8')
-  const final = raw.trim().split('\n').map(line => JSON.parse(line)).find(x => x.event === 'foreground_result')
-  assert.equal(final.stopTrigger, 'observer_disconnected'); assert.equal(final.attention, 'host_observer_disconnected')
+  const file = path.join(f.root,'logs/endpoint-host',`${s.runId}.jsonl`)
+  let diagnostic
+  for (let i=0;i<100 && !diagnostic;i++) {
+    diagnostic = (await fs.readFile(file,'utf8')).trim().split('\n').map(JSON.parse).find(r => r.event === 'operation_failed')
+    if (!diagnostic) await sleep(20)
+  }
+  assert.ok(diagnostic); assert.equal((await readHostStatus(f.root)).phase,'running')
+  await fs.writeFile(path.join(f.stateDirectory,'stop-request.json'),JSON.stringify({issuedAt:Date.now()}),{flag:'wx'})
+  assert.equal((await p.done).code,0)
+  const final = (await fs.readFile(file,'utf8')).trim().split('\n').map(JSON.parse).find(r => r.event === 'foreground_result')
+  assert.equal(final.stopTrigger,'stop_requested'); assert.equal(final.attention,null)
 })
 
-test('the bounded per-run log retains room for its final foreground result', async t => {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'endpoint-log-capacity-')))
-  const host = new ForegroundHost({ root })
-  t.after(async () => { if (host.release) await host.stop(); await fs.rm(root, { recursive: true, force: true }) })
-  await host.start()
-  for (let i = 0; i < 150; i++) await host.logEvent({ event: 'synthetic_capacity_fixture', content: 'x'.repeat(512) })
-  assert.equal(host.logState, 'capacity_reached')
-  await host.stop()
-  const raw = await fs.readFile(path.join(root, 'logs/endpoint-host', `${host.runId}.jsonl`), 'utf8')
-  assert.ok(Buffer.byteLength(raw) <= 65536)
-  assert.equal(JSON.parse(raw.trim().split('\n').at(-1)).event, 'foreground_result')
+test('S9 recovery remains observable beyond the previous log capacity', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'capacity-recovery'), first = await syntheticRunning(p)
+  const log = path.join(f.root, 'logs/endpoint-host', `${first.runId}.jsonl`)
+  p.fixture('fill_ordinary_log')
+  await p.waitFor(() => p.events.some(e => e.event === 'log_padding_done'))
+  assert.ok((await fs.stat(log)).size > 65536)
+  p.fixture('crash_connector')
+  await p.waitFor(() => p.statuses.some(s => s.runId === first.runId && s.connection === 'recovering'))
+  await p.waitFor(() => p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length === 2)
+  assert.equal((await stop(p)).code, 0)
+  const records = (await fs.readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.ok(records.some(row => row.connection === 'recovering'))
+  assert.equal(records.at(-1).event, 'foreground_result')
 })
 
-test('uncaught host error preserves a bounded same-run exit observation without claiming cleanup or storing its message', async t => {
+test('uncaught host error preserves a same-run exit observation without claiming cleanup or storing its message', async t => {
   const f = await fixture(t, true), p = launch(t, f, 'fatal-error'), s = await syntheticRunning(p)
   p.fixture('uncaught_exception'); assert.equal((await p.done).code, 1)
   const raw = await fs.readFile(path.join(f.root, 'logs/endpoint-host', `${s.runId}.jsonl`), 'utf8')
@@ -291,19 +531,20 @@ test('uncaught host error preserves a bounded same-run exit observation without 
 })
 
 test('unknown or linked status files are preserved instead of overwritten or exposed', async t => {
-  const f = await fixture(t)
-  const p = launch(t, f); await running(p)
+  const f = await fixture(t,true)
+  const p = launch(t, f,'normal'); await running(p)
   const foreign = '{"schema":99,"private":"PRIVATE-STATUS-TEXT"}'
   await fs.writeFile(f.statusFile, foreign)
-  assert.equal((await p.done).code, 2)
+  p.command('status'); await p.waitFor(() => p.statuses.filter(s => s.phase === 'running').length >= 2)
   assert.equal(await fs.readFile(f.statusFile, 'utf8'), foreign)
   assert.equal(p.stdout().includes('PRIVATE-STATUS'), false)
   await assert.rejects(readHostStatus(f.root), /host_status_invalid/)
+  await stop(p)
   await fs.unlink(f.statusFile)
   const original = path.join(f.root, 'original.txt'); await fs.writeFile(original, 'KEEP')
   await fs.link(original, f.statusFile)
-  const linked = launch(t, f)
-  assert.equal((await linked.done).code, 2)
+  const linked = launch(t, f,'normal')
+  await running(linked); assert.equal((await stop(linked)).code, 0)
   assert.equal(await fs.readFile(original, 'utf8'), 'KEEP')
 })
 
@@ -314,22 +555,24 @@ test('actual host drives synthetic child startup, bounded connector recovery and
   assert.equal(s.evidence, 'synthetic_components'); assert.equal(s.ready, false)
   assert.equal(p.events.filter(e => e.event === 'component_started').length, 2)
   p.fixture('crash_connector')
-  await p.waitFor(() => p.statuses.find(s => s.componentLifecycle?.restartsInWindow === 1))
+  await p.waitFor(() => p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length === 2)
   assert.equal(p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length, 2)
   assert.equal(p.events.filter(e => e.event === 'component_started' && e.component === 'herdr').length, 1)
   assert.equal((await stop(p)).code, 0)
   assert.equal((await readHostStatus(f.root)).componentLifecycle.phase, 'stopped')
 })
 
-test('synthetic authorization refusal is attention, not machine offline or a restart trigger', async t => {
-  const f = await fixture(t, true)
-  const p = launch(t, f, 'normal'); await syntheticRunning(p)
-  p.fixture('authentication_failure')
-  const s = await attention(p, 'connector_authentication_required')
-  assert.equal(s.connection, 'authorization_required')
-  assert.equal(s.componentLifecycle.restartsInWindow, 0)
-  assert.equal(p.events.filter(e => e.event === 'component_started').length, 2)
-  assert.equal((await stop(p)).code, 2)
+for (const status of [
+  {lastError:'handshake_401'}, {lastError:'handshake_403'}, {lastError:'handshake_426'},
+  {lastError:'config_changed_restart_required'}, {lastError:'native_configuration_invalid'},
+  {lastError:'native_tls_verification_failed'}, {state:'needs_attention'}, {state:'stopped'},
+]) test(`connector ${status.lastError || status.state} does not stop the running host`, async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'normal'), initial = await syntheticRunning(p)
+  p.fixture({status})
+  await p.waitFor(() => p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length === 2)
+  assert.equal((await readHostStatus(f.root)).runId, initial.runId)
+  assert.equal(p.events.filter(e => e.event === 'component_started' && e.component === 'herdr').length, 1)
+  assert.equal((await stop(p)).code, 0)
 })
 
 test('device lease scope rejects a Windows owner in another root without stealing it', async t => {
@@ -344,12 +587,12 @@ test('device lease scope rejects a Windows owner in another root without stealin
   let release = await acquireLeases([key], holderDirectory)
   try {
     const p = launch(t, f, 'normal')
-    const s = await running(p)
+    const s = process.platform === 'win32' ? await attention(p,'endpoint_already_owned') : await running(p)
     if (process.platform === 'win32') {
       assert.equal(s.attention, 'endpoint_already_owned')
-      assert.equal(s.componentLifecycle.phase, 'stopped')
+      assert.equal(s.componentLifecycle, null)
       assert.equal(p.events.some(e => e.event === 'component_started'), false)
-      assert.equal((await stop(p)).code, 2)
+      assert.equal((await stop(p)).code, 0)
       t.diagnostic('Windows: same device in distinct roots is rejected before component start')
     } else {
       await syntheticRunning(p)
@@ -368,7 +611,7 @@ test('independent host and deployment fixtures own distinct device leases concur
   const first = await fixture(t, true), second = await fixture(t, true)
   const deployment = await deploymentFixture(t)
   assert.equal(new Set([first.config.deviceId, second.config.deviceId, deployment.config.deviceId]).size, 3)
-  const keys = leaseKeys(deployment.config)
+  const keys = await leaseKeys(deployment.config)
   const release = await acquireLeases(keys, deployment.lifecycleDirectory)
   try {
     const a = launch(t, first, 'normal'), b = launch(t, second, 'normal')
@@ -385,150 +628,173 @@ test('stop during synthetic component startup prevents the next component from l
   const f = await fixture(t, true)
   const p = launch(t, f, 'startup-drain')
   await p.waitFor(() => p.events.find(e => e.event === 'ready_waiting'))
-  p.command('stop')
+  void stop(p)
   await p.waitFor(() => p.statuses.find(s => s.phase === 'stopping'))
   p.fixture('release_ready')
   assert.equal((await p.done).code, 0)
   assert.equal(p.events.some(e => e.event === 'component_started' && e.component === 'connector'), false)
 })
 
-test('host stop drains a failed finite result, persists attention and blocks fresh-process replay', async t => {
+test('unknown transfer summary never dispatches advance or a replacement task', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'unknown-transfer')
+  await p.waitFor(() => p.statuses.find(s => s.phase === 'running' && s.transfer?.attention === 'transfer_unknown'))
+  assert.ok(p.events.some(e => e.action === 'lifecycle-summary'))
+  assert.equal(p.events.some(e => e.action === 'advance-results'), false)
+  assert.equal((await stop(p)).code, 0)
+})
+
+test('old journal does not prevent a fresh query of the due queue on startup', async t => {
   const f = await fixture(t, true)
-  const p = launch(t, f, 'drain-failure'); await running(p)
-  await p.waitFor(() => p.events.find(e => e.event === 'advance_waiting'))
-  p.command('stop')
-  await p.waitFor(() => p.statuses.find(s => s.phase === 'stopping'))
+  await fs.mkdir(f.stateDirectory, {recursive:true})
+  const file = path.join(f.stateDirectory, 'lifecycle.json')
+  await fs.writeFile(file, JSON.stringify({schema:1,identity:f.config.deviceId,phase:'stopped',attention:'transfer_command_outcome_unknown',restarts:[]}))
+  const p = launch(t, f, 'drain-failure')
+  await p.waitFor(() => p.events.some(e => e.event === 'advance_waiting'))
+  assert.deepEqual(p.events.filter(e => e.event === 'transfer_action').map(e => e.action), ['lifecycle-summary', 'advance-results'])
+  const done = stop(p)
+  await p.waitFor(() => p.statuses.some(s => s.phase === 'stopping'))
   p.fixture('release_advance')
-  assert.equal((await p.done).code, 2)
-  const s = await readHostStatus(f.root)
-  assert.equal(s.attention, 'transfer_command_outcome_unknown')
-  const journal = JSON.parse(await fs.readFile(path.join(f.stateDirectory, 'lifecycle.json'), 'utf8'))
-  assert.equal(journal.attention, 'transfer_command_outcome_unknown')
-  const next = launch(t, f, 'normal')
-  assert.equal((await running(next)).attention, 'transfer_command_outcome_unknown')
-  assert.equal(next.events.filter(e => e.event === 'component_started' || e.event === 'transfer_action').length, 0)
-  await stop(next)
+  assert.equal((await done).code, 0)
+  assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(file, 'utf8'))).sort(), ['attention', 'identity', 'phase', 'restarts', 'schema'])
 })
 
-test('unknown synthetic transfer outcome never dispatches advance or a replacement task', async t => {
-  const f = await fixture(t, true)
-  const p = launch(t, f, 'unknown-transfer'); await running(p)
-  await attention(p, 'transfer_unknown')
-  assert.deepEqual(p.events.filter(e => e.event === 'transfer_action').map(e => e.action), ['lifecycle-summary'])
-  assert.equal((await stop(p)).code, 2)
-})
-
-test('failed owned cleanup keeps host observable and lease held until explicit stop retry', async t => {
-  const f = await fixture(t, true)
-  const p = launch(t, f, 'stop-failure'); await running(p)
-  p.command('stop')
-  await p.waitFor(() => p.statuses.find(s => s.phase === 'stop_failed'))
-  const second = launch(t, f)
-  assert.equal((await second.done).code, 2)
-  p.fixture('allow_stop'); p.command('stop')
-  assert.equal((await p.done).code, 2)
-  assert.equal((await readHostStatus(f.root)).phase, 'stopped')
-})
-
-test('EOF with failed cleanup reports a closed control stream and retains ownership without replay', async t => {
-  const f = await fixture(t, true)
-  const p = launch(t, f, 'stop-failure'); await running(p)
-  p.child.stdin.end()
-  const s = await p.waitFor(() => p.statuses.find(s => s.phase === 'stop_failed'))
-  // Allowing the synthetic driver to stop must not itself retry cleanup after EOF.
-  p.fixture('allow_stop')
-  await sleep(350)
-  const second = launch(t, f)
-  assert.equal((await second.done).code, 2)
-  assert.ok(second.statuses.some(s => s.attention === 'endpoint_already_owned'))
-  const journal = JSON.parse(await fs.readFile(path.join(f.stateDirectory, 'lifecycle.json'), 'utf8'))
-  assert.equal(journal.attention, 'connector_stop_unknown')
-  assert.equal(p.events.filter(e => e.event === 'component_started').length, 2)
-  assert.equal(p.events.some(e => e.event === 'component_stopped' && e.component === 'connector'), false)
-  assert.equal(s.control, 'stdin_closed')
-  assert.equal((await readHostStatus(f.root)).control, 'stdin_closed')
-  // Test teardown forcibly terminates only its own fixture. Product code keeps
-  // the lease and journal; this is not a demonstrated graceful EOF recovery.
-  assert.equal(p.child.kill('SIGKILL'), true)
-  await p.done
-})
-
-test('observation failure during failed cleanup preserves control and never abandons ownership', async t => {
-  const f = await fixture(t, true)
-  const p = launch(t, f, 'stop-failure'); await running(p)
-  const foreign = '{"schema":99,"private":"PRESERVE-FOREIGN"}'
-  await fs.writeFile(f.statusFile, foreign)
-  await p.waitFor(() => p.statuses.find(s => s.phase === 'stop_failed'))
-  const second = launch(t, f)
-  assert.equal((await second.done).code, 2)
-  assert.ok(second.statuses.some(s => s.attention === 'endpoint_already_owned'))
-  p.command('status')
-  await p.waitFor(() => p.statuses.filter(s => s.phase === 'stop_failed').length >= 2)
-  p.fixture('allow_stop'); p.command('stop')
-  assert.equal((await p.done).code, 2)
-  assert.equal(await fs.readFile(f.statusFile, 'utf8'), foreign)
-  assert.equal(p.stdout().includes('PRESERVE-FOREIGN'), false)
-})
-
-test('abrupt host death produces stale observation and no automatic restart of uncertain runtime', async t => {
-  const f = await fixture(t, true)
-  const p = launch(t, f, 'normal'); await running(p)
-  assert.equal(p.child.kill('SIGKILL'), true); await p.done
-  // Inert fixture children exit on parent IPC disconnect. This does not establish
-  // cleanup or absence of surviving real Herdr/Agenvo processes after host death.
-  await sleep(5100)
-  const s = await readHostStatus(f.root)
-  assert.equal(s.observation, 'stale_unknown'); assert.equal(s.ready, false)
-  if (process.platform !== 'win32') {
-    // Only known socket files of this observed-dead synthetic fixture are
-    // removed. Product code never steals Unix socket ownership after a crash.
-    for (const key of [`host:${f.root}`, ...leaseKeys(f.config)]) {
-      const id = createHash('sha256').update(key.toLowerCase()).digest('hex').slice(0, 32)
-      const file = path.join(f.stateDirectory, `${id}.sock`)
-      assert.equal((await fs.lstat(file)).isSocket(), true); await fs.unlink(file)
-    }
+for (const entry of ['host','deploy']) test(`${entry} preserves maintenance originals when configuration is corrupt`, async t => {
+  const f = await fixture(t,true)
+  await fs.mkdir(f.stateDirectory,{recursive:true}); await fs.writeFile(f.configFile,'{')
+  const originals = new Map([[f.statusFile,'original status'],[path.join(f.stateDirectory,'lifecycle.json'),'original journal'],[path.join(f.stateDirectory,'profile-switch-pending.json'),'original marker']])
+  for (const [file,bytes] of originals) await fs.writeFile(file,bytes)
+  if (entry === 'host') {
+    const child = launch(t, f)
+    const snapshot = await attention(child, 'host_profile_switch_recovery_required')
+    assert.equal(snapshot.configuration, 'invalid')
+    assert.equal((await stop(child)).code, 0)
+    const log = await fs.readFile(path.join(f.root, 'logs/endpoint-host', `${snapshot.runId}.jsonl`), 'utf8')
+    assert.match(log, /host_configuration_invalid/)
+  } else {
+    const run = spawnSync(process.execPath,[endpoint,entry,'run','--root',f.root],{encoding:'utf8',timeout:10000})
+    assert.equal(run.status, 2)
+    assert.equal(run.stdout, '')
   }
+  if (entry === 'host') {
+    originals.delete(f.statusFile)
+    assert.equal((await readHostStatus(f.root)).phase, 'stopped')
+  }
+  for (const [file,bytes] of originals) assert.deepEqual(await fs.readFile(file),Buffer.from(bytes))
+})
+
+if (process.platform === 'win32') test('T6 startup accepts orphan recovery taking a simulated minute', async t => {
+  const f = await fixture(t,true)
+  await fs.writeFile(path.join(f.root,'timeout-marker'),'123:1')
+  const preload = `import cp from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module';
+    const exec = cp.execFile; cp.execFile = (file,args,options,cb) => {
+      if (!options.env?.ORPHAN_PID) return exec(file,args,options,cb)
+      queueMicrotask(() => cb(options.timeout && options.timeout < 60000 ? Error('simulated deadline') : null,'',''))
+    }; syncBuiltinESMExports()`
+  const p = launch(t,f,'orphan-timeout',['--import','data:text/javascript,'+encodeURIComponent(preload)])
+  await syntheticRunning(p); assert.equal((await stop(p)).code,0)
+})
+
+test('N2 running host keeps its effective configuration until the next start', async t => {
+  const f = await fixture(t, true)
+  const first = launch(t, f, 'normal'), initial = await syntheticRunning(first)
+  assert.ok(first.events.some(e => e.event === 'runtime_configuration' && e.session === f.config.session))
+  await fs.writeFile(f.configFile, JSON.stringify({ ...f.config, session: 'next-start' }))
+  await sleep(350)
+  const seen = first.statuses.length
+  first.command('status')
+  await first.waitFor(() => first.statuses.slice(seen).some(s => s.phase === 'running' && s.runId === initial.runId))
+  assert.equal(first.events.filter(e => e.event === 'runtime_configuration').length, 1)
+  assert.equal((await stop(first)).code, 0)
   const next = launch(t, f, 'normal')
-  assert.equal((await running(next)).attention, 'host_previous_runtime_uncertain')
-  assert.equal(next.events.filter(e => e.event === 'component_started' || e.event === 'transfer_action').length, 0)
-  await stop(next)
+  assert.notEqual((await syntheticRunning(next)).runId, initial.runId)
+  assert.ok(next.events.some(e => e.event === 'runtime_configuration' && e.session === 'next-start'))
+  assert.equal((await stop(next)).code, 0)
 })
 
-test('foreground recheck-herdr command resumes the same owned synthetic components after an observation latch', async t => {
-  const f = await fixture(t, true), p = launch(t, f, 'observation-recheck')
-  const initial = await syntheticRunning(p)
-  await attention(p, 'herdr_observation_unknown')
-  const original = JSON.stringify({ task: 'original', state: 'unknown' })
-  const history = path.join(f.stateDirectory, 'original-attempt.json')
-  await fs.writeFile(history, original)
-  p.fixture('allow_observation')
-  await p.waitFor(() => p.events.find(e => e.event === 'observation_available'))
-  const before = p.statuses.length
-  p.command('status')
-  await p.waitFor(() => p.statuses.slice(before).some(s => s.attention === 'herdr_observation_unknown'))
-  p.command('recheck-herdr')
-  await p.waitFor(() => p.statuses.some(s => s.runId === initial.runId && s.componentLifecycle?.phase === 'running' && s.attention === null && s.updatedAt > initial.updatedAt))
-  assert.equal(p.events.filter(e => e.event === 'component_started').length, 2)
-  assert.equal(p.events.filter(e => e.event === 'component_stopped').length, 0)
-  assert.equal(await fs.readFile(history, 'utf8'), original)
+test('N3 authentication refusal is visible while the same host replaces the exited connector', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'normal'), first = await syntheticRunning(p)
+  p.fixture('authentication_failure')
+  await p.waitFor(() => p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length === 2)
+  const log = (await fs.readFile(path.join(f.root, 'logs/endpoint-host', `${first.runId}.jsonl`), 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.ok(log.some(row => JSON.stringify(row).includes('handshake_401') || JSON.stringify(row).includes('connector_authentication_required')))
+  const current = await readHostStatus(f.root)
+  assert.equal(current.runId, first.runId)
+  await p.waitFor(() => p.statuses.some(s => s.runId === first.runId && s.connection === 'recovering'))
   assert.equal((await stop(p)).code, 0)
 })
 
-test('foreground failed recheck leaves the same host and latch available for later explicit retry', async t => {
-  const f = await fixture(t, true), p = launch(t, f, 'observation-recheck')
-  await syntheticRunning(p); await attention(p, 'herdr_observation_unknown')
-  p.command('recheck-herdr')
-  await p.waitFor(() => p.statuses.find(s => s.error === 'herdr_observation_unknown'))
-  // The periodic tick must not turn a rejected read-only recheck into host shutdown.
+if (process.platform === 'win32') for (const owned of [true, false]) test(`N5 crash recovery preserves prior work and only reclaims an owned generation, owned=${owned}`, async t => {
+  const f = await fixture(t, true)
+  const script = path.join(f.root, 'orphan-process.mjs')
+  await fs.writeFile(script, 'setInterval(() => {}, 1000)')
+  const orphan = spawn(process.execPath, [script, '--session', owned ? f.config.session : 'independent', 'server'], { stdio: 'ignore', windowsHide: true })
+  const ended = new Promise(resolve => orphan.once('exit', resolve))
+  t.after(async () => { if (orphan.exitCode === null && orphan.signalCode === null) orphan.kill(); await ended })
+  await new Promise((resolve, reject) => { orphan.once('spawn', resolve); orphan.once('error', reject) })
+  await fs.writeFile(path.join(f.root, 'timeout-marker'), `${orphan.pid}:${BigInt(Date.now()) * 1000000n}`)
+  await fs.writeFile(path.join(f.root, 'orphan-fixture.json'), JSON.stringify({ pid: orphan.pid }))
+  await fs.mkdir(f.stateDirectory, { recursive: true })
+  const journal = path.join(f.stateDirectory, 'lifecycle.json')
+  await fs.writeFile(journal, JSON.stringify({ schema: 1, identity: f.config.deviceId, phase: 'running', attention: null, restarts: [123] }))
+  const p = launch(t, f, 'orphan-recovery')
+  if (owned) {
+    await syntheticRunning(p)
+    await ended
+    assert.equal(p.events.filter(e => e.event === 'component_started').length, 2)
+    assert.equal((await stop(p)).code, 0)
+    assert.deepEqual(JSON.parse(await fs.readFile(journal, 'utf8')).restarts, [123])
+  } else {
+    await p.waitFor(() => p.statuses.some(s => s.phase === 'running' && JSON.stringify(s).includes('existing_herdr_requires_handoff')))
+    assert.equal(orphan.exitCode, null)
+    assert.equal(p.events.some(e => e.event === 'component_started'), false)
+    assert.equal((await stop(p)).code, 0)
+    assert.equal(orphan.exitCode, null)
+  }
+})
+
+test('N7 status and component recovery continue while maintenance drains one advance', async t => {
+  const f = await fixture(t, true), p = launch(t, f, 'drain-failure'), first = await syntheticRunning(p)
+  await p.waitFor(() => p.events.some(e => e.event === 'advance_waiting'))
+  const seen = p.statuses.length
   p.command('status')
-  await p.waitFor(() => p.statuses.filter(s => s.phase === 'running' && s.attention === 'herdr_observation_unknown').length >= 2)
-  p.fixture('allow_observation')
-  await p.waitFor(() => p.events.find(e => e.event === 'observation_available'))
-  const before = p.statuses.length
-  p.command('recheck-herdr')
-  await p.waitFor(() => p.statuses.slice(before).find(s => s.componentLifecycle?.phase === 'running' && !s.attention))
-  assert.equal(p.events.filter(e => e.event === 'component_started').length, 2)
-  assert.equal((await stop(p)).code, 0)
+  p.fixture('crash_connector')
+  await p.waitFor(() => p.statuses.slice(seen).some(s => s.runId === first.runId && s.transfer?.active))
+  await p.waitFor(() => p.events.filter(e => e.event === 'component_started' && e.component === 'connector').length === 2)
+  const done = stop(p)
+  await p.waitFor(() => p.statuses.some(s => s.phase === 'stopping'))
+  assert.equal(p.child.exitCode, null)
+  p.fixture('release_advance')
+  assert.equal((await done).code, 0)
+  assert.equal(p.events.filter(e => e.action === 'advance-results').length, 1)
+})
+
+for (const [marker, reason] of [
+  ['profile-switch-pending.json', 'profile_switch_recovery_required'],
+  ['pi-native-catalog-pending.json', 'pi_catalog_recovery_required'],
+  ['producer-upgrade-pending.json', 'producer_recovery_required'],
+]) test(`N9 ${marker} leaves unrelated components and status available`, async t => {
+  const f = await fixture(t, true)
+  await fs.mkdir(f.stateDirectory, { recursive: true })
+  const markerFile = path.join(f.stateDirectory, marker)
+  await fs.writeFile(markerFile, '{}')
+  const original = await fs.stat(markerFile, { bigint: true })
+  const p = launch(t, f, 'drain-failure')
+  await p.waitFor(() => p.statuses.some(s => s.phase === 'running' &&
+    s.attention === `host_${reason}` && s.componentLifecycle?.phase === 'running'))
+  await p.waitFor(() => p.events.some(e => e.event === 'advance_waiting'))
+  assert.deepEqual(p.events.filter(e => e.event === 'component_started').map(e => e.component), ['herdr', 'connector'])
+  assert.equal((await readHostStatus(f.root)).attention, `host_${reason}`)
+  const ledger = path.join(f.stateDirectory, 'lifecycle.json')
+  assert.equal(JSON.parse(await fs.readFile(ledger, 'utf8')).phase, 'running')
+  const stopped = stop(p)
+  await p.waitFor(() => p.statuses.some(s => s.phase === 'stopping'))
+  p.fixture('release_advance')
+  assert.equal((await stopped).code, 0)
+  assert.equal(JSON.parse(await fs.readFile(ledger, 'utf8')).phase, 'stopped')
+  const final = await fs.stat(markerFile, { bigint: true })
+  assert.equal(final.ino, original.ino)
+  assert.equal(final.mtimeNs, original.mtimeNs)
+  assert.equal(await fs.readFile(markerFile, 'utf8'), '{}')
 })
 
 test('foreground host refuses the retired file-sync binding before discovery or startup', () => {

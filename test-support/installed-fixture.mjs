@@ -19,7 +19,7 @@ export async function installedFixture(t) {
   await write(path.join(config.agenvoConfigDir, 'config.json'), JSON.stringify(connector))
   const calls = []
   const run = (...args) => { calls.push(args); throw new Error('retired fixture must never probe a legacy program') }
-  const target = { device_id: config.deviceId, instance_id: config.instanceId, session: config.session, work_dir: config.sourceRoot, bash_path: p.git, agent: { execution_mode: 'pi-json-v1', provider: 'synthetic', model: 'synthetic', config_dir: config.piConfigDir } }
+  const target = { device_id: config.deviceId, instance_id: config.instanceId, session: config.session, bash_path: p.git, agent: { execution_mode: 'pi-json-v1', provider: 'synthetic', model: 'synthetic', config_dir: config.piConfigDir } }
   return { base, config, p, connector, write, calls, run, target }
 }
 
@@ -54,6 +54,6 @@ export async function nativeInstalledFixture(t) {
     if (file === p.node) return `v${versions.node}`
     throw new Error('Unexpected native probe')
   }
-  const target = { device_id: identity, instance_id: config.instanceId, session: config.session, work_dir: config.sourceRoot, bash_path: p.git, agent: { execution_mode: 'pi-json-v1', provider: 'synthetic', model: 'synthetic', config_dir: config.piConfigDir } }
+  const target = { device_id: identity, instance_id: config.instanceId, session: config.session, bash_path: p.git, agent: { execution_mode: 'pi-json-v1', provider: 'synthetic', model: 'synthetic', config_dir: config.piConfigDir } }
   return { base, config, p, write, versions, calls, run, target }
 }

@@ -6,8 +6,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { validateConfig, validateDirectory, transferLocations, catalog, samePath } from './endpoint.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 import { producerSessionTransition, sessionCheckpoint, archivedSessionTransition } from './session-continuation.mjs'
-import { verifyCandidate, verifyRecordedCandidate, historicalProducer, explicitFilenameProducer, receiptObservationProducer, receiptBindingProducer, endpointRouteProducer, previousPinnedProducer, httpCapableProducer, programProfileHash } from './candidate.mjs'
-import { attemptEvidence, nativeRecoveryEvidence, recoveryConfigurationHash, verifyReplacementSecurity } from './host-recovery.mjs'
+import { verifyCandidate, verifyRecordedCandidate, historicalProducer, explicitFilenameProducer, receiptObservationProducer, receiptBindingProducer, endpointRouteProducer, previousPinnedProducer, previousReleaseProducer, programProfileHash } from './candidate.mjs'
+import { archivedAttemptPrefixMatches, attemptEvidence, nativeRecoveryEvidence, recoveryConfigurationHash, verifyReplacementSecurity } from './host-recovery.mjs'
 import { producerReferenceAdapter } from './producer-reference.mjs'
 import { validateRuntimeRequest } from './runtime.mjs'
 
@@ -28,22 +28,16 @@ async function snapshot(file, limit) {
 // HostBinding includes these exact nonsecret bytes. Never parse/reserialize
 // transfer.json, read device.credential, or adopt a new baseline on recovery.
 async function transferConfigurationEvidence(config) {
-  const file = path.join(transferLocations(config).config,'transfer.json'), limit = 8192
+  const file = path.join(transferLocations(config).config,'transfer.json')
   await validateDirectory(path.dirname(file))
   const before = await fs.lstat(file,{bigint:true}), version = stamp(before)
-  demand(before.isFile() && !before.isSymbolicLink() && before.nlink === 1n && before.ino !== 0n && before.size <= BigInt(limit), 'producer_upgrade_transfer_configuration_unsafe')
+  demand(before.isFile() && !before.isSymbolicLink() && before.nlink === 1n && before.ino !== 0n, 'producer_upgrade_transfer_configuration_unsafe')
   const handle = await fs.open(file,'r')
   try {
     demand(stamp(await handle.stat({bigint:true})) === version,'producer_upgrade_transfer_configuration_changed')
-    const bytes = Buffer.alloc(limit+1)
-    let length = 0
-    while (length < bytes.length) {
-      const {bytesRead} = await handle.read(bytes,length,bytes.length-length,length)
-      if (!bytesRead) break
-      length += bytesRead
-    }
-    demand(length <= limit && stamp(await handle.stat({bigint:true})) === version && stamp(await fs.lstat(file,{bigint:true})) === version, 'producer_upgrade_transfer_configuration_changed')
-    return {sha256:sha(bytes.subarray(0,length)),version}
+    const bytes = await handle.readFile()
+    demand(BigInt(bytes.length) === before.size && stamp(await handle.stat({bigint:true})) === version && stamp(await fs.lstat(file,{bigint:true})) === version, 'producer_upgrade_transfer_configuration_changed')
+    return {sha256:sha(bytes),version}
   } finally { await handle.close() }
 }
 const validTransferEvidence = value => value && Object.keys(value).sort().join(',') === 'sha256,version' && hash(value.sha256) &&
@@ -61,7 +55,7 @@ async function assertTransferConfiguration(config, expected) {
 // refuses exactly as before.
 async function assertTransferOrigin(config) {
   const file = path.join(transferLocations(config).config,'transfer.json')
-  const raw = await boundedRead(file, 8192)
+  const raw = await boundedRead(file)
   let parsed
   try { parsed = JSON.parse(raw) } catch { fail('producer_upgrade_transfer_configuration_changed') }
   // The canonical form is the compact document, optionally followed by the one
@@ -70,7 +64,7 @@ async function assertTransferOrigin(config) {
   demand(JSON.stringify(parsed) === canonical && parsed.version === 1 &&
     parsed.origin === config.transfer?.nasOrigin && parsed.source_root === config.sourceRoot,'producer_upgrade_transfer_configuration_changed')
 }
-async function optional(file, limit = 262144) {
+async function optional(file, limit) {
   try { return await boundedRead(file, limit) } catch (error) { if (error.code === 'ENOENT') return null; throw error }
 }
 async function exclusive(file, raw) {
@@ -84,12 +78,11 @@ async function retain(file, raw) {
   else await exclusive(file, raw)
 }
 const history = (manager, requestId) => path.join(manager.lifecycleDirectory, 'producer-upgrade-history', requestId)
-const planLimit = 65536
 // The public factory never loads an adapter/policy from config or CLI JSON.
 const referenceFor = manager => manager.producerReference || producerReferenceAdapter
 
 // Opaque metadata only: never open journal payloads, credentials, or unknown
-// files. A changed inode/size/ctime, unknown link, or excessive tree refuses the
+// files. A changed inode/size/ctime or unknown link refuses the
 // transaction. The producer keeps sole ownership of every queue record.
 export async function producerStateEvidence(config) {
   const root = transferLocations(config).state, entries = []
@@ -100,7 +93,6 @@ export async function producerStateEvidence(config) {
       const file = path.join(directory, item.name), name = relative + item.name
       const st = await fs.lstat(file, { bigint: true })
       demand(!st.isSymbolicLink() && (st.isDirectory() || st.isFile() && st.nlink === 1n) && st.ino !== 0n, 'producer_upgrade_state_unsafe')
-      demand(entries.length < 10000, 'producer_upgrade_state_too_large')
       if (st.isDirectory()) await walk(file, name + '/')
       else entries.push([name, ...['dev','ino','size','mtimeNs','ctimeNs','mode'].map(key => String(st[key]))])
     }
@@ -111,7 +103,7 @@ export async function producerStateEvidence(config) {
 
 async function registryEvidence(config) {
   demand(Object.hasOwn(config, 'transferConfigDir') && Object.hasOwn(config, 'transferStateDir'), 'producer_upgrade_direct_cli_required')
-  const raw = await optional(path.join(config.herdrConfigRoot, 'plugins.json'), 262144)
+  const raw = await optional(path.join(config.herdrConfigRoot, 'plugins.json'))
   if (raw !== null) {
     let registry
     try { registry = JSON.parse(raw) } catch { fail('producer_upgrade_registration_unknown') }
@@ -122,7 +114,7 @@ async function registryEvidence(config) {
   return raw === null ? null : sha(raw)
 }
 async function producerProof(verified, directory) {
-  const proof = JSON.parse(await boundedRead(path.join(directory, 'transfer/SHA256SUMS.json'), 65536))
+  const proof = JSON.parse(await boundedRead(path.join(directory, 'transfer/SHA256SUMS.json')))
   const files = verified.manifest.files.filter(file => file.path.startsWith('transfer/') && file.path !== 'transfer/SHA256SUMS.json')
   demand(proof.source_commit === verified.manifest.producer_commit && proof.arch === 'amd64' && Array.isArray(proof.files) &&
     proof.files.length === files.length && new Set(proof.files.map(file => file.name)).size === files.length && proof.files.every(file =>
@@ -148,12 +140,12 @@ async function completedProducerHistory(manager, pointer) {
   if (!pointer || Object.keys(pointer).sort().join(',') !== 'planSha256,requestId,schema' || pointer.schema !== 1 || !uuid(pointer.requestId) || !hash(pointer.planSha256)) return false
   const dir = history(manager, pointer.requestId)
   let raw
-  try { raw = await boundedRead(path.join(dir, 'plan.json'), planLimit) } catch { return false }
+  try { raw = await boundedRead(path.join(dir, 'plan.json')) } catch { return false }
   if (sha(raw) !== pointer.planSha256) return false
-  if (await optional(path.join(manager.lifecycleDirectory, producerPendingName), 16384) !== null) return false
-  if (await optional(path.join(dir, 'rollback.json'), 16384) !== null) return false
-  if (await optional(path.join(dir, 'rollback-ready.json'), 16384) !== null) return false
-  return await optional(path.join(dir, 'upgrade-ready.json'), 16384) ===
+  if (await optional(path.join(manager.lifecycleDirectory, producerPendingName)) !== null) return false
+  if (await optional(path.join(dir, 'rollback.json')) !== null) return false
+  if (await optional(path.join(dir, 'rollback-ready.json')) !== null) return false
+  return await optional(path.join(dir, 'upgrade-ready.json')) ===
     encode({ schema: 1, requestId: pointer.requestId, planSha256: pointer.planSha256, direction: 'upgrade', state: 'joint_publication_verified' })
 }
 
@@ -162,13 +154,17 @@ async function completedProducerHistory(manager, pointer) {
 // its own, and it is the shared base of both the live transaction and the later
 // post-completion recheck.
 async function archivedOriginals(manager, requestId) {
-  const dir = history(manager, requestId), raw = await boundedRead(path.join(dir, 'plan.json'), planLimit)
+  const dir = history(manager, requestId), planFile = path.join(dir, 'plan.json')
+  const planStat = await fs.lstat(planFile, {bigint:true})
+  const raw = await boundedRead(planFile)
+  const afterRead = await fs.lstat(planFile, {bigint:true})
+  demand(stamp(planStat) === stamp(afterRead) && planStat.birthtimeNs === afterRead.birthtimeNs, 'producer_upgrade_archive_conflict')
   const plan = JSON.parse(raw)
   demand(validTransferEvidence(plan.transferConfiguration),'producer_upgrade_transfer_configuration_unrecorded')
   demand(Object.keys(plan).sort().join(',') === ['schema','requestId','from','target','configuration','lifecycle','selection','nextConfiguration','continuation','attempts','queue','runtime','status','registration','transferConfiguration',...(plan.schema===3?['producerSource']:[])].sort().join(',') &&
     [2,3].includes(plan.schema) && plan.requestId === requestId && [plan.from,plan.target,plan.attempts,plan.queue,plan.configuration,plan.lifecycle,plan.selection,plan.nextConfiguration,plan.status].every(hash) &&
     (plan.runtime === null || hash(plan.runtime)) && (plan.registration === null || hash(plan.registration)), 'producer_upgrade_plan_invalid')
-  const read = async name => boundedRead(path.join(dir, name + '.json'), 262144)
+  const read = async name => boundedRead(path.join(dir, name + '.json'))
   const [configuration,lifecycle,selection] = await Promise.all(['configuration','lifecycle','selection'].map(read))
   demand(sha(configuration) === plan.configuration && sha(lifecycle) === plan.lifecycle && sha(selection) === plan.selection, 'producer_upgrade_archive_conflict')
   const before = validateConfig(JSON.parse(configuration)), state = JSON.parse(lifecycle), selected = JSON.parse(selection)
@@ -181,7 +177,7 @@ async function archivedOriginals(manager, requestId) {
   // The starting reference must be our own package transfer subtree. It may name
   // an owned package other than the selected one; that is still not external.
   else demand(ownedPluginRoot(manager,selected,before.transfer.pluginRoot),'producer_upgrade_plan_invalid')
-  return { dir, raw, plan, before, after, state, selected, configuration, lifecycle, selection, configurationAfter }
+  return { dir, raw, plan, before, after, state, selected, configuration, lifecycle, selection, configurationAfter, archivedAt:planStat.birthtimeNs }
 }
 
 // The live transaction path. Every archived byte must also describe the world
@@ -208,24 +204,26 @@ async function originals(manager, requestId) {
 // are archive integrity, the still-selected reference, the archived recovery and
 // attempt digests, and the standing transfer.json/config agreement. A pending
 // marker or reverse intent still refuses, and so does any drift in the archive.
-export async function verifyProducerTransition(manager, state) {
+export async function verifyProducerTransition(manager, state, { independentRecovery = false } = {}) {
   const pointer = state.producerUpgrade
   if (!pointer || Object.keys(pointer).sort().join(',') !== 'planSha256,requestId,schema' || pointer.schema !== 1 || !uuid(pointer.requestId) || !hash(pointer.planSha256)) return false
   const record = await archivedOriginals(manager, pointer.requestId)
   if (sha(record.raw) !== pointer.planSha256) return false
   if (record.plan.schema===3) {
-    demand(await optional(path.join(manager.lifecycleDirectory,producerPendingName),16384)===null,'producer_upgrade_evidence_changed')
-    demand(await optional(path.join(record.dir,'rollback.json'),16384)===null,'producer_upgrade_evidence_changed')
-    demand(await boundedRead(path.join(record.dir,'upgrade-ready.json'),16384)===encode({schema:1,requestId:pointer.requestId,planSha256:sha(record.raw),direction:'upgrade',state:'joint_publication_verified'}),'producer_upgrade_evidence_changed')
+    demand(await optional(path.join(manager.lifecycleDirectory,producerPendingName))===null,'producer_upgrade_evidence_changed')
+    demand(await optional(path.join(record.dir,'rollback.json'))===null,'producer_upgrade_evidence_changed')
+    demand(await boundedRead(path.join(record.dir,'upgrade-ready.json'))===encode({schema:1,requestId:pointer.requestId,planSha256:sha(record.raw),direction:'upgrade',state:'joint_publication_verified'}),'producer_upgrade_evidence_changed')
   }
   // The archived transaction's own record of the session must stay ordinary and
   // internally consistent; the live snapshot is allowed to have rotated.
   await archivedSessionTransition(record.before, record.after, record.state, record.plan.continuation)
   // The reference this transaction published is still the one in force.
   demand(manager.config.transfer?.pluginRoot === record.after.transfer.pluginRoot, 'producer_upgrade_evidence_changed')
-  const valid = JSON.stringify(state.infrastructureRecovery) === JSON.stringify(record.state.infrastructureRecovery) &&
+  const valid = (independentRecovery || JSON.stringify(state.infrastructureRecovery) === JSON.stringify(record.state.infrastructureRecovery)) &&
     record.state.infrastructureRecovery?.configuration === recoveryConfigurationHash(record.configuration, manager.runtimeRaw) &&
-    await attemptEvidence(record.before) === record.plan.attempts
+    (independentRecovery
+      ? await archivedAttemptPrefixMatches(record.before, record.plan.attempts, record.archivedAt)
+      : await attemptEvidence(record.before) === record.plan.attempts)
   // transfer.json is not archived, so only its standing invariant is checked:
   // the file still names this configuration's origin and source root.
   await assertTransferOrigin(manager.config)
@@ -251,12 +249,10 @@ async function stoppedEvidence(manager, before, state, status, producerRoots, co
   }
   const inspected = await manager.inspect(before, undefined, { inspectHistoryOnly: true })
   if (manager.observe === nativeRecoveryEvidence) demand(path.resolve(process.execPath).toLowerCase() === path.resolve(inspected.config.programs.node).toLowerCase(), 'producer_upgrade_original_node_required')
-  inspected.assertUnchanged()
   const evidence = await manager.observe({ config: inspected.config, status, producerRoots, files: {
     root: manager.root, config: manager.configFile, runtime: manager.runtimeFile, state: manager.lifecycleStore.file,
     status: path.join(manager.lifecycleDirectory, 'host-status.json'), additional: [manager.file,...additional] } })
   demand(['ownerVerified','oldHostAbsent','referencedProcessesAbsent','herdrAbsent','producerAbsent'].every(key => evidence?.[key] === true), 'producer_upgrade_processes_unverified')
-  inspected.assertUnchanged()
 }
 
 export async function transactProducerUpgrade(manager, options, { checkpoint = async () => {}, verifySecurity = verifyReplacementSecurity } = {}) {
@@ -267,7 +263,7 @@ export async function transactProducerUpgrade(manager, options, { checkpoint = a
   manager.handlingProducer = true
   try { return await manager.locked(async () => {
     const markerFile = path.join(manager.lifecycleDirectory, producerPendingName)
-    let markerRaw = await optional(markerFile, 16384), markerVersion = markerRaw === null ? null : (await snapshot(markerFile,16384)).version
+    let markerRaw = await optional(markerFile), markerVersion = markerRaw === null ? null : (await snapshot(markerFile)).version
     if (action === 'plan-producer') demand(markerRaw === null,'producer_upgrade_pending_conflict')
     if (markerRaw === null && preparing) {
       await manager.unchanged()
@@ -281,7 +277,7 @@ export async function transactProducerUpgrade(manager, options, { checkpoint = a
       const oldRecord = await manager.owned(selected, selected.current), newRecord = await manager.owned(selected, target)
       const oldRoot = path.join(manager.layout.packages, selected.current), nextRoot = path.join(manager.layout.packages, target)
       const old = await verifyRecordedCandidate(oldRoot, oldRecord), next = await verifyCandidate(nextRoot, target)
-      demand([historicalProducer,explicitFilenameProducer,receiptObservationProducer,receiptBindingProducer,endpointRouteProducer,previousPinnedProducer,httpCapableProducer].includes(old.manifest.producer_commit) && next.manifest.producer_commit === catalog.components.transfer.revision && newRecord.profile === programProfileHash, 'producer_upgrade_version_unsupported')
+      demand([historicalProducer,explicitFilenameProducer,receiptObservationProducer,receiptBindingProducer,endpointRouteProducer,previousPinnedProducer,previousReleaseProducer].includes(old.manifest.producer_commit) && next.manifest.producer_commit === catalog.components.transfer.revision && newRecord.profile === programProfileHash, 'producer_upgrade_version_unsupported')
       // Outside the selected package, only the exact recorded producer witness
       // can justify a reference change. It grants no directory adoption/write.
       const external=!ownedPluginRoot(manager,selected,manager.config.transfer?.pluginRoot)
@@ -339,22 +335,22 @@ export async function transactProducerUpgrade(manager, options, { checkpoint = a
     const expectedMarker = encode({ schema: 1, requestId, planSha256: sha(record.raw) })
     demand(markerRaw === null || markerRaw === expectedMarker, 'producer_upgrade_pending_conflict')
     const rollbackFile = path.join(record.dir,'rollback.json'), expectedRollback = encode({schema:1,requestId,planSha256:sha(record.raw),direction:'rollback'})
-    let rollbackRaw = await optional(rollbackFile,16384)
+    let rollbackRaw = await optional(rollbackFile)
     demand(rollbackRaw === null || rollbackRaw === expectedRollback,'producer_upgrade_request_conflict')
     const rollback = action === 'rollback-producer' || rollbackRaw !== null
     const readyFile = path.join(record.dir,rollback?'rollback-ready.json':'upgrade-ready.json')
     const expectedReady = encode({schema:1,requestId,planSha256:sha(record.raw),direction:rollback?'rollback':'upgrade',state:'joint_publication_verified'})
-    let readyRaw = await optional(readyFile,16384)
+    let readyRaw = await optional(readyFile)
     demand(readyRaw === null || readyRaw === expectedReady,'producer_upgrade_request_conflict')
     const statusFile = path.join(manager.lifecycleDirectory, 'host-status.json')
     const check = async () => {
-      demand(await optional(markerFile,16384) === markerRaw, 'producer_upgrade_pending_conflict')
-      if (markerRaw !== null) demand((await snapshot(markerFile,16384)).version === markerVersion,'producer_upgrade_pending_conflict')
-      demand(await boundedRead(path.join(record.dir,'plan.json'),planLimit) === record.raw, 'producer_upgrade_archive_conflict')
-      demand(await optional(rollbackFile,16384) === rollbackRaw,'producer_upgrade_request_conflict')
-      demand(await optional(readyFile,16384) === readyRaw,'producer_upgrade_request_conflict')
+      demand(await optional(markerFile) === markerRaw, 'producer_upgrade_pending_conflict')
+      if (markerRaw !== null) demand((await snapshot(markerFile)).version === markerVersion,'producer_upgrade_pending_conflict')
+      demand(await boundedRead(path.join(record.dir,'plan.json')) === record.raw, 'producer_upgrade_archive_conflict')
+      demand(await optional(rollbackFile) === rollbackRaw,'producer_upgrade_request_conflict')
+      demand(await optional(readyFile) === readyRaw,'producer_upgrade_request_conflict')
       for (const [name,raw] of [['configuration',record.configuration],['lifecycle',record.lifecycle],['selection',record.selection]])
-        demand(await boundedRead(path.join(record.dir,name+'.json'),262144) === raw, 'producer_upgrade_archive_conflict')
+        demand(await boundedRead(path.join(record.dir,name+'.json')) === raw, 'producer_upgrade_archive_conflict')
       const snapshots = {c:await snapshot(manager.configFile,65536),s:await snapshot(manager.lifecycleStore.file,262144),d:await snapshot(manager.file,65536)}
       const {c,s,d} = Object.fromEntries(Object.entries(snapshots).map(([key,value])=>[key,value.raw]))
       demand([record.configuration,record.configurationAfter].includes(c) && [record.lifecycle,record.fence,record.nextFence,record.lifecycleAfter].includes(s) &&

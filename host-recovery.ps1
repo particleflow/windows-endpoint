@@ -27,7 +27,6 @@ try {
         # every element fails the string check below. Bind by parameter and
         # enumerate explicitly instead.
         $additional = @(ConvertFrom-Json -InputObject $AdditionalEvidenceJson | ForEach-Object { $_ })
-        if ($additional.Count -gt 10) { throw 'evidence_inventory_too_large' }
         foreach ($file in $additional) { if ($file -isnot [string] -or -not [IO.Path]::IsPathRooted($file)) { throw 'evidence_path_invalid' } }
     }
     foreach ($file in (@($LifecycleFile,$ConfigurationFile,$RuntimeFile,$StatusFile) + $additional)) {

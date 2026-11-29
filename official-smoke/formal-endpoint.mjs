@@ -14,7 +14,7 @@ import {completedTests} from './producer-fixtures.mjs'
 
 const hash=raw=>createHash('sha256').update(raw).digest('hex')
 const need=(ok,code)=>{if(!ok)throw Error(code)}
-// Memoh@a235cc2b cmd/transferqueue/cli_path_test.go, canonical LF bytes.
+// Memoh@15f40f94 cmd/transferqueue/cli_path_test.go, canonical LF bytes.
 export const endpointFixtureSha256='4ac00f4ac2188bced673b4019d339f236da67e2b42378aad9d971e4c49780b00'
 export const endpointFixtureTest='TestCLIPathPhysicalEndpointEXERestart'
 const anchor='cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestCLIPathChild$") //nolint:gosec // Current test executable, fixed arguments; no shell.'
@@ -75,13 +75,13 @@ export async function verifyFormalEndpoint(candidate,summaryFile,source,go){
   const summary=JSON.parse(await boundedRead(summaryFile,65536))
   const {manifest}=await verifyCandidate(candidate,summary.manifest_sha256)
   need(summary.source_commit===manifest.source_commit&&summary.producer_commit===manifest.producer_commit,'formal_endpoint_summary_mismatch')
-  need(manifest.producer_commit==='8a1b30a69eed7b64f006e9e86c2ea73a1c15b64f'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
+  need(manifest.producer_commit==='15f40f94b5e369be1fe63c355205cc3ff3c943c4'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
   await validateDirectory(source)
   const run=promisify(execFile)
   const ref=await run('git',['-C',source,'rev-parse','HEAD'],{encoding:'utf8',timeout:15000,windowsHide:true,shell:false})
   need(ref.stdout.trim()===manifest.producer_commit,'formal_endpoint_source_mismatch')
   const version=await run(go,['version'],{encoding:'utf8',timeout:15000,windowsHide:true,shell:false})
-  need(version.stdout.trim()==='go version go1.25.7 windows/amd64','formal_endpoint_go_version_mismatch')
+  need(version.stdout.trim()==='go version go1.27.4 windows/amd64','formal_endpoint_go_version_mismatch')
   const filename='cli_path_test.go',file=path.join(source,'cmd/transferqueue',filename)
   const original=await boundedRead(file,32768),modified=pinnedEndpointOverlay(Buffer.from(original))
   const exe=path.join(candidate,'transfer/transferqueue.exe'),member=manifest.files.find(f=>f.path==='transfer/transferqueue.exe')
