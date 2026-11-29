@@ -116,7 +116,7 @@ function runFile(exe, args, env, input, stage) {
   })
 }
 
-async function createPrivateFixture(systemRoot, env, root, items) {
+async function createPrivateFixture(systemRoot, root, items) {
   const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const input = path.join(root, `endpoint-upload-input-${randomUUID()}.json`)
   try {
@@ -127,7 +127,7 @@ async function createPrivateFixture(systemRoot, env, root, items) {
   let failure
   try {
     const result = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-File',
-      fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', input], env, undefined, 'private_fixture')
+      fileURLToPath(new URL('./private-fixture.ps1', import.meta.url)), '-InputFile', input], undefined, undefined, 'private_fixture')
     if (result.status !== 0) failure = new SmokeFailure('private_fixture_failed', result)
   } catch (error) {
     failure = error
@@ -169,7 +169,7 @@ async function smoke(args) {
     })
     const origin = `http://127.0.0.1:${server.address().port}`
     code = 'private_fixture_unexpected_failure'
-    await createPrivateFixture(systemRoot, systemEnv, temp, [
+    await createPrivateFixture(systemRoot, temp, [
       { kind: 'directory', path: root },
       { kind: 'directory', path: config },
       { kind: 'directory', path: state },
