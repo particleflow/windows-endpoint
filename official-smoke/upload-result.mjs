@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -159,6 +160,22 @@ async function createPrivateFixture(systemRoot, root, items) {
   if (failure) throw failure
 }
 
+function pathFacts(given) {
+  let real
+  try { real = realpathSync.native(given) }
+  catch { /* Report the failed lookup without logging a path or an OS error. */ }
+  return {
+    absolute: path.isAbsolute(given),
+    trailing_backslash: given.endsWith('\\'),
+    has_forward_slash: given.includes('/'),
+    realpath_ok: real !== undefined,
+    exact_match: given === real,
+    case_insensitive_match: given.toLowerCase() === real?.toLowerCase(),
+    given_chars: given.length,
+    real_chars: real?.length ?? 0,
+  }
+}
+
 async function smoke(args) {
   let code = 'invalid_bundle'
   let server
@@ -172,7 +189,8 @@ async function smoke(args) {
     const systemRoot = process.env.SystemRoot
     const temp = tmpdir()
     const systemEnv = { SystemRoot: systemRoot, PATH: path.join(systemRoot, 'System32'), TMP: temp, TEMP: temp }
-    const root = path.join(temp, `endpoint-upload-result-${randomUUID()}`)
+    const fixtureBase = process.env.RUNNER_TEMP || temp
+    const root = path.join(fixtureBase, `endpoint upload result ${randomUUID()}`)
     const source = path.join(root, 'source')
     const config = path.join(root, 'config')
     const state = path.join(root, 'state')
@@ -191,7 +209,7 @@ async function smoke(args) {
     })
     const origin = `http://127.0.0.1:${server.address().port}`
     code = 'private_fixture_unexpected_failure'
-    await createPrivateFixture(systemRoot, temp, [
+    await createPrivateFixture(systemRoot, fixtureBase, [
       { kind: 'directory', path: root },
       { kind: 'directory', path: config },
       { kind: 'directory', path: state },
@@ -208,6 +226,14 @@ async function smoke(args) {
       HERDR_PLUGIN_STATE_DIR: state,
     }
     const run = (action, input) => runFile(exe, ['-action', action], env, input, `producer_${action.replaceAll('-', '_')}`, true)
+    console.log(JSON.stringify({ state: 'packaged_upload_path_facts', config: pathFacts(config), state_dir: pathFacts(state) }))
+    code = 'probe_failed'
+    const probe = await run('probe')
+    if (probe.status !== 0) throw new SmokeFailure('probe_exit_failed', probe)
+    console.log(JSON.stringify({
+      state: 'packaged_upload_probe', exitCode: probe.status,
+      stdout: summarizeProducerStdout(probe.stdout), stdout_bytes: probe.stdoutBytes,
+    }))
     const input = JSON.stringify(record)
 
     const register = async stage => {
