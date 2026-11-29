@@ -222,11 +222,11 @@ startup is registered. `deploy recover --root DIR` reconciles an interrupted
 transaction, retaining its selected version, incomplete copies and unknown files.
 `deploy status --root DIR` reports the retained inventory.
 
-A compatible program switch retains original attempts, verifies the ordinary session and native process absence. Selection reports
+A compatible program switch requires a stopped lifecycle and the host lease. When retaining native history or a Herdr marker, the updater checks only this host’s Herdr pipe for a running server. Selection reports
 `taskHistory:preserved_unreconciled`, `businessReplayed:false`, `stopAuthority:false`.
 The first configuration/lifecycle/attempt/session evidence is frozen through
-both selection checks and fsync-to-rename publication; native absence is rechecked
-before each selector publication. Changed evidence rejects publication and pending
+both selection checks and fsync-to-rename publication. The updater rechecks
+this host’s Herdr pipe before each applicable selector publication. Changed evidence rejects publication and pending
 transactions require the normal `deploy recover`; originals are retained.
 The original task owner's handoff is still required for execution migration,
 Agent history or changed/unknown evidence. No global task

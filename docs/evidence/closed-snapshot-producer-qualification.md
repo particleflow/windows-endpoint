@@ -85,6 +85,48 @@ assertion remains unverified: the candidate manifest still records
 workflow and is to be verified on the target PC against the real server
 before deployment.
 
+The thirteenth packaging run,
+[46305103861](https://github.com/particleflow/windows-endpoint/actions/runs/46305103861),
+failed in the smoke script on one leftover reference. The fourteenth,
+[46307956467](https://github.com/particleflow/windows-endpoint/actions/runs/46307956467),
+succeeded overall but still carried the upgrade transaction.
+
+The current passing packaging run is
+[46309608148](https://github.com/particleflow/windows-endpoint/actions/runs/46309608148),
+manually dispatched on branch `package/endpoint-20261129` (2026-11-30,
+04:59:55 to 05:09:26 Beijing time). It built endpoint commit
+`c24c6229423bed8740eb0e0b5b6791f44bff75f7`, whose tree equals integration
+commit `b2e5d0a3dbaad6ab554dce5c790b2f7263433da3`, with producer source
+`d28434e231621efe340342c81102fdb36ca89041`. All four jobs succeeded:
+`Official Windows dependencies in isolated roots`, `delivery (windows-2025)`,
+`delivery (ubuntu-latest)` and `Explicit Windows host with source-built
+transfer CLI`.
+
+Its candidate artifact is
+`windows-endpoint-review-c24c6229423b-win32-x64.zip` (23,447,806 bytes, 109
+entries, SHA-256
+`af3af58c85a3a8d3b7857e441e09ef8eb699b801d16c96bd5cf04ef3d4d491a5`), with
+`candidate.json` SHA-256
+`edb47ce9fd0a120f78eaf6855f53ac3538f1062cf3ba15a3db06fecafd07cd5e`. The 109
+entries are three fewer than the previous version: `producer-upgrade.mjs`,
+`producer-reference.mjs` and `producer-reference.ps1` were removed.
+`transfer/transferqueue.exe` SHA-256 is
+`05a54ed1b323abca741d86913fdac201f10a3e8bcd34a8ab65c63fcd889bc7f8`, the same as
+run `46307956467`; all eight package-smoke checks passed.
+
+This version makes three changes. Every upload record carries a server-issued
+upload token (`Memoh-Transfer mtr_…`), and no device credential file remains on
+the PC. The `probe` output is
+`{"storage":"available","profile":"native-profile-v1"}`. Package replacement is
+one `deploy update`: when `transfer.pluginRoot` points to a package registered
+in the inventory, `update` redirects it to the new package, and the upgrade
+transaction is removed.
+
+The candidate manifest still records `positive_production_tls: unverified`,
+which is not part of the packaging workflow. The target PC's upload channel is
+HTTP, so that item is to be verified on the target PC as connection and token
+acceptance, against the real server before deployment.
+
 The candidate artifact
 `windows-endpoint-review-6d5f904b110ef35a3c8a623c20f2e7e69b4545ec` contains
 archive `windows-endpoint-review-6d5f904b110e-win32-x64.zip` (23,489,874

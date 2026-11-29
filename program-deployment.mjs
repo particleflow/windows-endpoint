@@ -215,8 +215,6 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
     const statusRaw = await boundedRead(statusFile, 32768), status = JSON.parse(statusRaw)
     demand(status.schema === 1 && status.owner === 'windows-endpoint-host' && status.phase === 'stopped' && status.attention === null && Number.isSafeInteger(status.pid) && status.pid > 0, 'deployment_profile_switch_host_unverified')
     const inspected = await inspect(oldConfig, undefined, { inspectHistoryOnly: true })
-    if (observe === nativeRecoveryEvidence) demand(path.resolve(process.execPath).toLowerCase() === path.resolve(inspected.config.programs.node).toLowerCase(), 'deployment_profile_switch_host_unverified')
-    const files = { root, config: manager.configFile, runtime: manager.runtimeFile, state: manager.lifecycleStore.file, status: statusFile }
     const check = async () => {
       demand(await boundedRead(markerFile) === markerRaw && await boundedRead(statusFile, 32768) === statusRaw &&
         await boundedRead(manager.runtimeFile, 65536) === manager.runtimeRaw && await attemptEvidence(oldConfig) === marker.attemptsSha256 &&
@@ -225,8 +223,8 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
       await verifySessionContinuation(oldConfig, oldState.sessionContinuation)
       const c = await boundedRead(manager.configFile, 65536), s = await boundedRead(manager.lifecycleStore.file, 262144)
       demand([oldConfigRaw, newConfigRaw].includes(c) && [oldStateRaw, newStateRaw].includes(s), 'deployment_profile_switch_evidence_changed')
-      const evidence = await observe({ config: inspected.config, status, files })
-      demand(evidence?.oldHostAbsent === true && evidence.referencedProcessesAbsent === true && evidence.herdrAbsent === true, 'deployment_profile_switch_host_unverified')
+      const evidence = await observe({ config: inspected.config })
+      demand(evidence?.herdrAbsent === true, 'deployment_profile_switch_host_unverified')
       return { c, s }
     }
     const publish = async (file, before, after, phase) => {
@@ -482,23 +480,21 @@ export class ProgramDeployment extends DeploymentTransactions {
     }
     await this.workBaseline()
   }
-  async retainedHistory(state, requireHerdrAbsent, bindingConfig, continuation) {
+  async retainedHistory(state, bindingConfig, continuation) {
     if (!isNativeRuntimeConfig(this.config)) return 'task_handoff_unverified'
     const attempts = await attemptEvidence(this.config)
-    const files = { root: this.root, config: this.configFile, runtime: this.runtimeFile,
-      state: this.lifecycleStore.file, status: path.join(this.lifecycleDirectory, 'host-status.json') }
-    const stateRaw = await optional(files.state, 262144), statusRaw = await optional(files.status, 32768)
+    const stateFile = this.lifecycleStore.file, statusFile = path.join(this.lifecycleDirectory, 'host-status.json')
+    const stateRaw = await optional(stateFile, 262144), statusRaw = await optional(statusFile, 32768)
     if (stateRaw === null || statusRaw === null) return 'task_handoff_unverified'
     demand(JSON.stringify(JSON.parse(stateRaw)) === JSON.stringify(state), 'deployment_retained_work_changed')
     const status = JSON.parse(statusRaw)
     if (status.schema !== 1 || status.owner !== 'windows-endpoint-host' || 
         !/^[a-f0-9-]{36}$/.test(status.runId) || !Number.isSafeInteger(status.pid) || status.pid < 1 || !Number.isSafeInteger(status.updatedAt)) return 'task_handoff_unverified'
     const inspected = await this.inspect(this.config, undefined, { inspectHistoryOnly: true })
-    if (this.observe === nativeRecoveryEvidence && path.resolve(process.execPath).toLowerCase() !== path.resolve(inspected.config.programs.node).toLowerCase()) return 'task_handoff_unverified'
     const retained = { attempts, continuation, bindingConfig, stateRaw }
     const unchanged = async () => {
       await this.unchanged()
-      demand(await boundedRead(files.state, 262144) === retained.stateRaw && await boundedRead(files.status, 32768) === statusRaw &&
+      demand(await boundedRead(stateFile, 262144) === retained.stateRaw && await boundedRead(statusFile, 32768) === statusRaw &&
         await attemptEvidence(this.config) === attempts, 'deployment_retained_work_changed')
       await verifySessionContinuation(retained.bindingConfig, retained.continuation)
     }
@@ -506,14 +502,13 @@ export class ProgramDeployment extends DeploymentTransactions {
     // selector publication. A later observation cannot silently adopt a change.
     if (this.retained) await this.retained.unchanged()
     await unchanged()
-    const observed = await this.observe({ config: inspected.config, status, files })
-    const absent = evidence => evidence?.oldHostAbsent === true &&
-      evidence.referencedProcessesAbsent === true && (!requireHerdrAbsent || evidence.herdrAbsent === true)
+    const observed = await this.observe({ config: inspected.config })
+    const absent = evidence => evidence?.herdrAbsent === true
     demand(absent(observed), 'deployment_retained_processes_unknown')
     await unchanged()
     const reobserve = async () => {
       await unchanged()
-      const current = await this.observe({ config: inspected.config, status, files })
+      const current = await this.observe({ config: inspected.config })
       demand(absent(current), 'deployment_retained_processes_unknown')
       await unchanged()
     }
@@ -575,12 +570,12 @@ export class ProgramDeployment extends DeploymentTransactions {
       try { nonempty = !!(await handle.read()) } finally { await handle.close() }
     }
     if (nonempty || retainedMarker) {
-      const reason = await this.retainedHistory(state, retainedMarker, bindingConfig, continuation)
+      const reason = await this.retainedHistory(state, bindingConfig, continuation)
       if (reason) return reason
     }
     // Windows herdr.sock is a PID:nonce marker, not the named-pipe listener.
-    // Only the existing native recovery/identity/process/status proof can retain
-    // it across a program-only switch. Never remove it or infer task completion.
+    // Retain the marker only if the host’s Herdr pipe is absent and the
+    // retained work checks pass. Leave it and task history unchanged.
     await this.freezeWork(state, marker)
     return null
   }

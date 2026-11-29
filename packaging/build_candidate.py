@@ -15,7 +15,7 @@ RUNTIME_FILES = (
     'pi-catalog-sync.mjs', 'pi-magpie-catalog.mjs',
     'pi-magpie-native-extension.mjs', 'pi-magpie-native-profile-entry.mjs', 'pi-native-catalog-profile.mjs',
     'pi-native-catalog-transaction.mjs',
-    'native-connector.mjs', 'native-connector-child.mjs', 'setup.mjs', 'host-recovery.mjs', 'host-recovery.ps1',
+    'native-connector.mjs', 'native-connector-child.mjs', 'setup.mjs', 'host-recovery.mjs',
     'directory-selection.mjs', 'directory-selection.ps1',
     'lifecycle.mjs', 'handoff.mjs', 'session-continuation.mjs',
     'session-diagnostics.mjs', 'transfer-contract.mjs', 'transfer-lifecycle.mjs',

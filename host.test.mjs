@@ -401,8 +401,6 @@ test('loaded config and absent bundle/authorization remain unavailable, with loc
   const status = await readHostStatus(f.root)
   const row = JSON.parse((await fs.readFile(path.join(f.root,'logs/endpoint-host',files[0]),'utf8')).split('\n')[0])
   assert.equal(row.runId, status.runId)
-  const { recoveryRunStart } = await import('./host-recovery.mjs')
-  assert.equal(await recoveryRunStart(path.join(f.root,'logs/endpoint-host'),status), row.at)
   const log = await fs.readFile(path.join(f.root, 'logs/endpoint-host', files[0]), 'utf8')
   assert.equal((p.stdout() + p.stderr() + log).includes('SYNTHETIC-CREDENTIAL'), false)
   assert.equal((p.stdout() + p.stderr() + log).includes('NEVER-ECHO'), false)

@@ -71,9 +71,9 @@ requires stopped compatible lifecycle state and an unchanged configuration,
 original attempt evidence and saved session continuation. A stopped endpoint
 with a recorded attention code stays updatable: stopping is the update
 precondition, and the update can replace the program that raised the attention.
-Unknown/busy work states fail closed. Native stale marker retention requires the
-existing exact recovery proof; an observed marker or missing PID alone grants no
-authority. Active-task handoff remains unqualified.
+Unknown/busy work states fail closed. When retaining native history or a stale
+marker, the updater checks that this host’s Herdr pipe has no running server.
+Active-task handoff remains unqualified.
 
 Native feature checks reject candidates lacking the required Runtime, project
 root, transfer directory-pair or current recovery support. A stopped host can
@@ -86,8 +86,7 @@ When `transfer.pluginRoot` points to a recorded package's `transfer` directory,
 bytes. External references and producer queue bytes stay in place. Selection
 recovery also aligns managed references before clearing a pending switch.
 
-Before rolling back, stop the host cleanly and confirm all endpoint processes
-have exited. The queue must contain no active records with tokens because the
+Before rolling back, stop the host cleanly so the updater can acquire its lease. The queue must contain no active records with tokens because the
 older producer rejects active frames that contain tokens. The previous release
 cannot read run logs larger than 65,536 bytes.
 

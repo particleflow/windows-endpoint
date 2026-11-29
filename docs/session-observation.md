@@ -66,6 +66,10 @@ that the file bytes were unchanged across those reads; it cannot establish
 that the separate status and snapshot queries reached one server generation.
 This is not an atomic freeze or an owned named-pipe stop capability.
 
+Package switching requires a stopped lifecycle and the host lease. For retained
+native history or a Herdr marker, its process check is limited to this host’s
+Herdr pipe and must find no running server.
+
 Successful observation reports `observed_unowned`, `ownership:not_acquired`,
 `stopAuthority:false` and `serverIdentity:not_verified`. Those identity and
 authority limits also apply when no server is observed or a query fails.
