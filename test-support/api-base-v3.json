@@ -4,7 +4,7 @@
     {"name":"https-root", "input":"https://nas.example.test", "accepted":true},
     {"name":"https-api-prefix", "input":"https://nas.example.test/api", "accepted":true},
     {"name":"https-nested-prefix", "input":"https://nas.example.test/memoh/api", "accepted":true},
-    {"name":"existing-trailing-slash", "input":"https://nas.example.test/api/", "accepted":true},
+    {"name":"existing-trailing-slash", "input":"https://nas.example.test/api/", "accepted":false},
     {"name":"explicit-port", "input":"https://nas.example.test:8443/api", "accepted":true},
     {"name":"configured-private-ipv4", "input":"https://192.168.1.10/api", "accepted":true},
     {"name":"configured-private-name", "input":"https://nas.lan/api", "accepted":true},

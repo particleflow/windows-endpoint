@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { validateConfig, validateDirectory, transferLocations, componentRoots, isNativeRuntimeConfig } from './endpoint.mjs'
+import { validateConfig, validateDirectory, transferLocations, componentRoots } from './endpoint.mjs'
 import { acquireLeases, leaseKey, leaseKeys, StateStore } from './lifecycle.mjs'
 
 // Shared program selection journal and recovery. The native program adapter
@@ -65,19 +65,18 @@ export function installedProgramReferences(input, source, target) {
 export function hostReferenceLayout(root, config) {
   validateConfig(config)
   const layout = deploymentLayout(root), overlaps = (a,b) => contains(a,b) || contains(b,a)
-  const data = ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir', ...(!isNativeRuntimeConfig(config) ? ['agenvoConfigDir'] : [])]
+  const data = ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir']
     .map(role => ({ role, path: config[role] }))
-  if (config.schema === 1 || config.transfer) {
+  if (config.transfer) {
     const locations = transferLocations(config)
     data.push({ role: 'transferConfigDir', path: locations.config }, { role: 'transferStateDir', path: locations.state })
   }
-  if (isNativeRuntimeConfig(config)) data.push({ role: 'connector.enrollmentFile', path: config.connector.enrollmentFile })
+  data.push({ role: 'connector.enrollmentFile', path: config.connector.enrollmentFile })
   const reserved = [layout.packages, layout.control, layout.logs, path.join(layout.data, 'endpoint'),
     path.join(layout.config, 'endpoint.json'), path.join(layout.config, 'runtime.json')]
   const references = data.map(entry => ({ ...entry, kind: 'component_data', centralized: contains(layout.config, entry.path) || contains(layout.data, entry.path),
     compatible: !reserved.some(owned => overlaps(owned, entry.path)) && !(entry.role === 'sourceRoot' && overlaps(layout.config, entry.path)) }))
-  const programs = Object.entries(config.programs || {}).map(([key,value]) => ({ role: `programs.${key}`, path: value }))
-  if (config.schema === 1) programs.push({ role: 'bundleRoot', path: config.bundleRoot })
+  const programs = Object.entries(config.programs).map(([key,value]) => ({ role: `programs.${key}`, path: value }))
   if (config.transfer) programs.push({ role: 'transfer.pluginRoot', path: config.transfer.pluginRoot })
   for (const entry of programs) references.push({ ...entry, kind: 'program_reference', centralized: false,
     compatible: [layout.config,layout.data,layout.logs,layout.control].every(owned => !overlaps(owned,entry.path)) })
@@ -86,12 +85,6 @@ export function hostReferenceLayout(root, config) {
     dependencyOwnership: 'existing_references_not_adopted', deletionImplemented: false,
     piTaskArchives: { layout: 'execution_root_v1', directory: path.join(config.sourceRoot, '.memoh-computer', 'sessions'),
       attempts: path.join(config.sourceRoot, '.memoh-computer', 'attempts'), currentExistence: 'not_checked' } }
-}
-export function deploymentReferences(root, references) {
-  const layout = deploymentLayout(root)
-  demand(hash(references.manifestSha256), 'deployment_manifest_hash_required')
-  const paths = deploymentReferencePaths(root)
-  return validateConfig({ ...references, ...paths, schema: 1, bundleRoot: path.join(layout.packages, references.manifestSha256) })
 }
 
 export class DeploymentTransactions {
@@ -105,7 +98,7 @@ export class DeploymentTransactions {
   }
   async locked(operation) {
     validateConfig(this.config)
-    const transfer = this.config.schema === 1 || this.config.transfer ? transferLocations(this.config) : null
+    const transfer = this.config.transfer ? transferLocations(this.config) : null
     for (const target of [this.lifecycleDirectory, ...componentRoots(this.config), ...(transfer ? [transfer.config, transfer.state] : [])]) {
       demand([this.layout.packages, this.layout.control].every(root => !contains(root, target) && !contains(target, root)), 'deployment_mutable_root_overlap')
     }

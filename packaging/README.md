@@ -12,9 +12,8 @@ CI run. These inventories are build evidence, not release signatures.
 Pi, Herdr, Node and Git are **not copied into this package**. Use their existing
 official installations/configuration. The native connector uses the original
 Memoh Runtime CLI logic and its existing enrollment file; the host owns its foreground
-process, with no separate Runtime daemon registration. Schema 1/2 legacy execution
-is retired: run requests and launch plans fail with `legacy_execution_retired`.
-Original saved configuration and unknown acknowledgement readers remain available.
+process, with no separate Runtime daemon registration. The endpoint accepts
+schema 3 configuration. Unknown acknowledgement readers remain available.
 The endpoint build exports the unchanged official `runCLI` session factory and
 `RuntimeSession`. The host sets that session's `workspaceBase` to its already
 configured `sourceRoot`; `/data` therefore maps to the project, not the Windows
@@ -65,7 +64,7 @@ Runtime UUID. The proposed native file contract uses that UUID for both
 `connection_id` and `device_id`, and `herdr.instance_id` for `instance_id`; its
 source implementation has not yet been released or qualified here. This local
 declaration check does not clear the file-mapping diagnostic below or migrate
-any existing Agenvo identity or queue.
+any existing file principal or queue.
 The producer API base must match existing `transfer.json.origin` byte for byte.
 Keep the queue's original IDs.
 
@@ -83,7 +82,7 @@ For **fresh** schema 3 references, `configure --from FILE --root DIR
 through the existing exclusive configuration writer. Cancel leaves all files
 unchanged. An existing binding is never overwritten; this command is not a
 workspace/queue migration. Program/config paths retain their local-drive guards;
-an existing accessible UNC workspace path is accepted only as schema 2/3 `sourceRoot`.
+an existing accessible UNC workspace path is accepted only as schema 3 `sourceRoot`.
 The existing `setup` command accepts the same `--browse-source-root native`
 option, so first installation needs no separate mkdir, picker or config-writing
 steps. Cancel before setup creates no host directory; an existing different
@@ -132,8 +131,8 @@ permission grants. Setup does not
 replace an active or differently bound plugin. The finite CLI remains part of
 the one endpoint package, not a separately installed service.
 Control authorization and file-transfer authorization remain separate.
-The original file principal still uses the existing Agenvo
-connection/device/instance. A native Runtime connection and a passing local
+The original file principal retains its existing connection/device/instance.
+A native Runtime connection and a passing local
 `existing_transfer_reference` check do not establish a native control-to-file
 identity mapping. With native mode and a transfer reference, doctor reports
 `native_control_file_principal_mapping` as blocked with
@@ -152,7 +151,7 @@ into endpoint.json. Explicit IPs are tried in order; only TCP connection failure
 back to the original authority's IPv6. Certificate/auth failures never select
 another route. An invalid policy or conflicting proxy fails visibly.
 
-This candidate pins producer d28434e231621efe340342c81102fdb36ca89041, plugin
+This candidate pins producer 6efead1657cf038f521f07e9590b70fdad78e882, plugin
 0.10.1. It retains explicit future result filenames such as `result.png`;
 Server declarations must follow installation of a compatible producer. It does
 not automatically repair, rename, regenerate or upload a completed result with an old declaration.
@@ -161,9 +160,7 @@ this producer; 8351/1b and 57/0894 EXEs cannot substitute for it. Its receipt GE
 can record the original server ready proof, and exit0 is only observation, not
 committed delivery. The Windows lifecycle does not call or parse that action.
 See the [0813 contract and downgrade boundary](../docs/evidence/result-recovery-producer-qualification.md).
-Exact-source strict-TLS builds and the retained-snapshot and explicit-filename
-Go/CLI fixtures are required before treating this pin as verified. See the
-[qualification record](../docs/evidence/closed-snapshot-producer-qualification.md). The prior 648/a51/c292 candidates remain separate checkpoints. Endpoint program
+Exact-source strict-TLS builds and the current Go/CLI fixtures are required before treating this pin as verified. The [qualification record](../docs/evidence/closed-snapshot-producer-qualification.md) covers an earlier pin. The prior 648/a51/c292 candidates remain separate checkpoints. Endpoint program
 update does not replace/relink an external producer, and ordinary cross-producer
 switches remain rejected by the existing compatibility profile. The separate
 stopped joint transaction requires exact recorded 57, 8351 or 890 ownership evidence.
@@ -172,9 +169,7 @@ this new build as an automatic upgrade of a running old plugin.
 
 The 890/0813 package remains a recorded historical pair.
 
-This producer registers downloads as metadata and empty parts, without a total
-payload-size/backlog allowance. Existing streaming/worker bounds and actual disk
-space checks remain. `waiting` / `capacity` with a persisted `next_due_at` causes
+`waiting` / `capacity` with a persisted `next_due_at` causes
 the endpoint to re-read the original queue at that deadline; no new delivery or
 network retry policy is created. Capacity without that deadline still pauses.
 Each queued record carries an upload token for its transfer selection. The
@@ -199,8 +194,7 @@ An already-running external Herdr/connector is not adopted or stopped.
 
 Official owners/package managers update Pi, Herdr, Node and Git. After a
 controlled stop, a new native run rechecks the explicit official installation
-references and Herdr's recognized current selection. No old Agenvo instance
-mapping is consulted for execution. No session/history is imported or replayed.
+references and Herdr's recognized current selection. No session/history is imported or replayed.
 
 The existing deployment journal stages and selects the **endpoint program and
 its bundled Runtime connector**
@@ -256,8 +250,7 @@ does not establish positive production TLS. The earlier CI CurrentUser-root
 import failed with `UI is not allowed in this operation`; this package neither
 retries that import nor changes the production trust source. The overall TLS gate
 remains unmet. Native packaged transfer upload/authentication/TLS acceptance also
-remains a failing gate after withdrawing the old Agenvo host fixtures; the actual
-native empty-queue fixture is not file-upload or TLS acceptance. `transferAutomaticRecovery:false` and `ready:false` remain truthful
+remains a failing gate. The native empty-queue fixture is not file-upload or TLS acceptance. `transferAutomaticRecovery:false` and `ready:false` remain truthful
 product outputs. This archive must not be labelled production-ready.
 
 

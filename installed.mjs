@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { EndpointError, catalog, validateConfig, validateDirectory, programPaths, managedEnvironment, digest, transferLocations, validateTransferConfiguration, isNativeRuntimeConfig, componentRoots, connectorConfigReference, connectorPackageRoot, requireNativeRuntime } from './endpoint.mjs'
+import { EndpointError, catalog, validateConfig, validateDirectory, programPaths, managedEnvironment, digest, transferLocations, validateTransferConfiguration, componentRoots, connectorConfigReference, connectorPackageRoot, requireNativeRuntime } from './endpoint.mjs'
 import { readSessionHistory, observeExistingSession } from './session-diagnostics.mjs'
 import { sessionCheckpoint } from './session-continuation.mjs'
 
@@ -143,17 +143,12 @@ export async function inspectInstalled(config, run = probe, { inspectHistoryOnly
 
 export async function installedDoctor(config, target = null, { run = probe, observe = observeExistingSession } = {}) {
   validateConfig(config)
-  const native = isNativeRuntimeConfig(config)
-  const checks = [], result = { schema: 1, ready: false, mode: native ? 'native-runtime-existing-installations' : 'retired-history-only', versions: null, checks,
+  const checks = [], result = { schema: 1, ready: false, mode: 'native-runtime-existing-installations', versions: null, checks,
     producer: 'not_checked', transfer: 'not_included_pending_qualification', update: 'official_owner; stop_and_recheck; task_handoff_unimplemented', credentialsRead: false,
-    herdrReference: { source: native ? 'explicit_official_installation' : 'retired_reference', migration: null } }
-  if (native) result.identityBinding = 'declared_configuration; authenticated_server_binding_unverified'
-  result.history = await readSessionHistory(config)
-  result.sessionObservation = { state: 'not_queried', ownership: 'not_acquired', stopAuthority: false, serverIdentity: 'not_verified' }
-  if (!native) {
-    checks.push({ check: 'legacy_execution', state: 'blocked', code: 'legacy_execution_retired' })
-    return result // Saved snapshot only; no legacy config/auth/status read or child.
-  }
+    herdrReference: { source: 'explicit_official_installation', migration: null },
+    identityBinding: 'declared_configuration; authenticated_server_binding_unverified',
+    history: await readSessionHistory(config),
+    sessionObservation: { state: 'not_queried', ownership: 'not_acquired', stopAuthority: false, serverIdentity: 'not_verified' } }
   try {
     const inspected = await inspectInstalled(config, run, { inspectHistoryOnly: true })
     result.versions = inspected.versions

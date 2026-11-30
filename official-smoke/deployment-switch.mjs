@@ -21,7 +21,7 @@ const deploy = async (action, ...args) => {
 const config = await read(path.join(root, 'config/endpoint.json'))
 const journal = path.join(root, 'data/endpoint/lifecycle.json'), before = await fs.readFile(journal)
 const state = JSON.parse(before), old = (await selection()).current
-assert.equal(state.phase, 'stopped'); assert.equal(state.attention, null); assert.equal(state.infrastructureRecovery, undefined)
+assert.equal(state.phase, 'stopped'); assert.equal(state.attention, null)
 const marker = path.join(config.herdrConfigRoot, ...(config.session === 'default' ? [] : ['sessions', config.session]), 'herdr.sock')
 await assert.rejects(fs.stat(marker), { code: 'ENOENT' })
 const attempts = path.join(config.sourceRoot, '.memoh-computer/attempts')

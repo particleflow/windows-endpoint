@@ -60,6 +60,10 @@ export async function acquireLeases(keys, directory) {
   return async () => Promise.all(handles.map(h => new Promise(resolve => h.close(resolve))))
 }
 
+export function lifecycleSnapshot({ schema, identity, phase, attention, restarts, handoff, sessionContinuation }) {
+  return Object.fromEntries(Object.entries({ schema, identity, phase, attention, restarts, handoff, sessionContinuation }).filter(([, value]) => value !== undefined))
+}
+
 export class StateStore {
   constructor(directory, identity, { io = fs, checkpoint = async () => {} } = {}) {
     this.directory = directory; this.identity = identity; this.file = path.join(directory, 'lifecycle.json')
@@ -80,19 +84,11 @@ export class StateStore {
     demand([1, 2].includes(data.schema) && data.identity === this.identity && Array.isArray(data.restarts) && data.restarts.length <= restartHistoryLimit && data.restarts.every(t => Number.isSafeInteger(t) && t >= 0), 'lifecycle_state_mismatch')
     demand(['stopped', 'starting', 'running', 'stopping', 'needs_attention'].includes(data.phase) && (data.attention === null || /^[a-z_]{1,80}$/.test(data.attention)), 'lifecycle_state_mismatch')
     demand(data.sessionContinuation === undefined || validSessionContinuation(data.sessionContinuation), 'lifecycle_state_mismatch')
-    if (data.infrastructureRecovery !== undefined) {
-      const r = data.infrastructureRecovery
-      demand(r && Object.keys(r).sort().join(',') === 'attempts,businessReplayed,configuration,fromState,previousAttention,previousPhase,run,schema' &&
-        r.schema === 1 && ['attempts','configuration','fromState'].every(k => /^[a-f0-9]{64}$/.test(r[k])) && /^[a-f0-9-]{36}$/.test(r.run) &&
-        (['needs_attention', 'stopped'].includes(r.previousPhase) && ['herdr_observation_unknown', 'connector_stop_unknown'].includes(r.previousAttention) || r.previousPhase === 'running' && r.previousAttention === null) &&
-        r.businessReplayed === false, 'lifecycle_recovery_mismatch')
-    }
     demand(data.schema === 1 ? data.handoff === undefined : validHandoffRecord(data.handoff) && data.handoff.payload.native.device_id === this.identity, 'lifecycle_handoff_mismatch')
     return data
   }
   save(data) {
-    const { schema, identity, phase, attention, restarts, handoff, infrastructureRecovery, sessionContinuation } = data
-    const snapshot = Object.fromEntries(Object.entries({ schema, identity, phase, attention, restarts, handoff, infrastructureRecovery, sessionContinuation }).filter(([, value]) => value !== undefined))
+    const snapshot = lifecycleSnapshot(data)
     return this.serialize(async () => {
       const current = await this.load()
       // Ordinary lifecycle saves cannot erase or regress an ack written while
@@ -572,6 +568,6 @@ export async function leaseKey(kind, file) {
 }
 
 export async function leaseKeys(config) {
-  return [`device:${config.deviceId}`, `${await leaseKey('herdr', config.herdrConfigRoot)}:${config.session}`, await leaseKey('connector', isNativeRuntimeConfig(config) ? connectorConfigReference(config) : config.agenvoConfigDir),
-    ...(config.transferStateDir || [2, 3].includes(config.schema) && config.transfer ? [await leaseKey('transfer', [2, 3].includes(config.schema) ? transferLocations(config).state : config.transferStateDir)] : [])]
+  return [`device:${config.deviceId}`, `${await leaseKey('herdr', config.herdrConfigRoot)}:${config.session}`, await leaseKey('connector', connectorConfigReference(config)),
+    ...(config.transfer ? [await leaseKey('transfer', transferLocations(config).state)] : [])]
 }

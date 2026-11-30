@@ -10,11 +10,10 @@ import { fork, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { deploymentReferences } from './deployment.mjs'
 import { acquireLeases, leaseKeys } from './lifecycle.mjs'
 import { readHostStatus, ForegroundHost } from './host.mjs'
-import { deploymentFixture, syntheticBundle } from './test-support/deployment-fixture.mjs'
-import { installedFixture } from './test-support/installed-fixture.mjs'
+import { deploymentFixture } from './test-support/deployment-fixture.mjs'
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 
 const endpoint = fileURLToPath(new URL('./endpoint.mjs', import.meta.url))
 const worker = fileURLToPath(new URL('./test-support/host-runtime.mjs', import.meta.url))
@@ -23,7 +22,7 @@ async function fixture(t, configured = false) {
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   // Windows device leases are machine-wide across test-file processes. Each
   // independent fixture gets an identity; restarts reuse this saved config.
-  const config = deploymentReferences(root, { manifestSha256: 'a'.repeat(64), nasOrigin: 'https://nas.example.test', deviceId: randomUUID(), runtimeId: '22222222-2222-4222-8222-222222222222', instanceId: 'synthetic-instance', session: 'default' })
+  const { config } = await nativeInstalledFixture(t)
   const configFile = path.join(root, 'config/endpoint.json')
   if (configured) { await fs.mkdir(path.dirname(configFile)); await fs.writeFile(configFile, JSON.stringify(config)) }
   return { root, config, configFile, stateDirectory: path.join(root, 'data/endpoint'), statusFile: path.join(root, 'data/endpoint/host-status.json') }
@@ -338,7 +337,7 @@ async function syntheticRunning(p) {
 }
 
 test('public observer accepts explicit external installation/config roots without copying or launching them', async t => {
-  const f = await installedFixture(t), root = path.join(f.base, 'host-root')
+  const f = await nativeInstalledFixture(t), root = path.join(f.base, 'host-root')
   await fs.mkdir(path.join(root, 'config'), { recursive: true })
   await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(f.config))
   const p = launch(t, { root }), s = await attention(p,'runtime_input_missing')
@@ -348,22 +347,6 @@ test('public observer accepts explicit external installation/config roots withou
   assert.equal(await fs.readFile(path.join(f.config.piConfigDir, 'auth.json'), 'utf8'), 'SYNTHETIC UNREAD PI CONFIG')
   assert.equal((await stop(p)).code, 0)
 })
-test('retired implicit Herdr mapping cannot start through the public foreground host', async t => {
-  const f = await installedFixture(t), root = path.join(f.base, 'host-root')
-  await fs.mkdir(path.join(root, 'config'), { recursive: true })
-  const binary = path.join(root, 'data/program/herdr.exe')
-  await f.write(binary, 'INERT MUST NEVER RUN')
-  delete f.config.programs.herdr; f.connector.instances[0].binary = binary
-  await fs.writeFile(path.join(f.config.agenvoConfigDir, 'config.json'), JSON.stringify(f.connector))
-  await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(f.config))
-  await fs.writeFile(path.join(root, 'config/runtime.json'), JSON.stringify({ schema: 2, mode: 'existing-installations', transfer: 'disabled' }))
-  const p = launch(t, { root })
-  await attention(p, 'legacy_execution_retired')
-  assert.equal(p.statuses.some(s => s.components === 'verified_local'), false)
-  assert.equal((await stop(p)).code, 0)
-  assert.equal(await fs.readFile(binary, 'utf8'), 'INERT MUST NEVER RUN')
-})
-
 test('public foreground entry stays observable with missing config, enforces one host, and stops cleanly', async t => {
   const missing = await fixture(t), first = launch(t,missing)
   await attention(first,'host_configuration_missing'); assert.equal((await stop(first)).code,0)
@@ -375,77 +358,7 @@ test('public foreground entry stays observable with missing config, enforces one
   const count = p.statuses.length; p.command('status'); await p.waitFor(() => p.statuses.slice(count).some(x => x.runId === s.runId))
   assert.equal((await stop(p)).code, 0)
   assert.equal((await readHostStatus(f.root)).phase, 'stopped')
-  const legacy = JSON.parse(await fs.readFile(f.statusFile, 'utf8'))
-  delete legacy.control
-  await fs.writeFile(f.statusFile, JSON.stringify(legacy))
-  assert.equal((await readHostStatus(f.root)).control, 'unverified')
   const next = launch(t, f,'normal'); assert.notEqual((await running(next)).runId, s.runId); await stop(next)
-})
-
-test('loaded config and absent bundle/authorization remain unavailable, with local diagnostics', async t => {
-  const f = await fixture(t, true)
-  await fs.mkdir(f.config.agenvoConfigDir)
-  const credential = path.join(f.config.agenvoConfigDir, 'credentials.json')
-  await fs.writeFile(credential, 'SYNTHETIC-CREDENTIAL-MUST-NOT-BE-READ')
-  await fs.writeFile(path.join(f.config.agenvoConfigDir, 'status.json'), JSON.stringify({ deviceId: f.config.deviceId, updatedAt: Date.now(), state: 'offline', lastError: 'handshake_401', private: 'NEVER-ECHO-STATUS-PAYLOAD' }))
-  const p = launch(t, f)
-  const s = await attention(p,'runtime_input_missing')
-  assert.equal(s.configuration, 'loaded'); assert.equal(s.components, 'unavailable_missing')
-  assert.equal(s.connection, 'unverified'); assert.equal(s.ready, false)
-  const report = spawnSync(process.execPath, [endpoint, 'host', 'status', '--root', f.root], { encoding: 'utf8' })
-  assert.equal(report.status, 0)
-  assert.equal(JSON.parse(report.stdout).observation, 'cached')
-  assert.equal((await stop(p)).code,0)
-  const files = await fs.readdir(path.join(f.root, 'logs/endpoint-host'))
-  assert.equal(files.length, 1)
-  const status = await readHostStatus(f.root)
-  const row = JSON.parse((await fs.readFile(path.join(f.root,'logs/endpoint-host',files[0]),'utf8')).split('\n')[0])
-  assert.equal(row.runId, status.runId)
-  const log = await fs.readFile(path.join(f.root, 'logs/endpoint-host', files[0]), 'utf8')
-  assert.equal((p.stdout() + p.stderr() + log).includes('SYNTHETIC-CREDENTIAL'), false)
-  assert.equal((p.stdout() + p.stderr() + log).includes('NEVER-ECHO'), false)
-  assert.equal((p.stdout() + p.stderr() + log).includes(f.root), false)
-  assert.equal(await fs.readFile(credential, 'utf8'), 'SYNTHETIC-CREDENTIAL-MUST-NOT-BE-READ')
-})
-
-test('a complete inert bundle inventory never activates unqualified public components', async t => {
-  const f = await fixture(t, true)
-  const bundle = await syntheticBundle(path.join(f.root, 'packages/candidate'), 'host-public-gate')
-  const config = deploymentReferences(f.root, { ...f.config, manifestSha256: bundle.hash })
-  await fs.rename(bundle.directory, config.bundleRoot)
-  await fs.writeFile(f.configFile, JSON.stringify(config))
-  const p = launch(t, f)
-  const s = await attention(p,'runtime_input_missing')
-  assert.equal(s.configuration, 'loaded'); assert.equal(s.components, 'unavailable_unqualified')
-  assert.equal(s.componentLifecycle, null); assert.equal(s.transfer, 'not_included_pending_qualification')
-  assert.equal(s.evidence, 'host_process_only'); assert.equal(s.ready, false)
-  assert.equal((await stop(p)).code, 0)
-  await assert.rejects(fs.lstat(path.join(f.stateDirectory, 'lifecycle.json')), { code: 'ENOENT' })
-})
-
-test('public entry rejects a retired explicit-review request without starting components or rewriting it', async t => {
-  const f = await fixture(t, true), file = path.join(f.root, 'config/runtime.json')
-  const raw = JSON.stringify({ schema: 1, mode: 'explicit-review', manifestSha256: f.config.manifestSha256, transfer: 'existing-queue', qualified: true })
-  await fs.writeFile(file, raw)
-  const p = launch(t, f)
-  const s = await attention(p, 'legacy_execution_retired')
-  assert.equal(s.componentLifecycle, null); assert.equal(s.ready, false)
-  assert.equal((await stop(p)).code, 0)
-  assert.equal(await fs.readFile(file, 'utf8'), raw)
-})
-
-test('a retired linked authorization directory is ignored without reading foreign status', async t => {
-  const f = await fixture(t, true)
-  const foreign = path.join(f.root, 'foreign')
-  await fs.mkdir(foreign)
-  await fs.writeFile(path.join(foreign, 'status.json'), 'PRIVATE-FOREIGN-STATUS')
-  await fs.symlink(foreign, f.config.agenvoConfigDir, process.platform === 'win32' ? 'junction' : 'dir')
-  const p = launch(t, f)
-  const s = await attention(p,'runtime_input_missing')
-  assert.equal(s.attention, 'runtime_input_missing'); assert.equal(s.connection, 'unverified'); assert.equal(s.componentLifecycle, null)
-  assert.equal((await stop(p)).code, 0)
-  assert.equal(p.stdout().includes('PRIVATE-FOREIGN'), false)
-  assert.equal(await fs.readFile(path.join(foreign, 'status.json'), 'utf8'), 'PRIVATE-FOREIGN-STATUS')
 })
 
 test('invalid configuration stays observable without starting components', async t => {
@@ -577,7 +490,7 @@ test('device lease scope rejects a Windows owner in another root without stealin
   const f = await fixture(t, true)
   // Unique to this intentional collision test; it must not collide with other
   // suites while demonstrating the production Windows device-wide lease.
-  f.config.deviceId = randomUUID()
+  f.config.deviceId = f.config.runtimeId = randomUUID()
   await fs.writeFile(f.configFile, JSON.stringify(f.config))
   const holderDirectory = path.join(f.root, 'independent-owner')
   await fs.mkdir(holderDirectory)
@@ -792,8 +705,4 @@ for (const [marker, reason] of [
   assert.equal(final.ino, original.ino)
   assert.equal(final.mtimeNs, original.mtimeNs)
   assert.equal(await fs.readFile(markerFile, 'utf8'), '{}')
-})
-
-test('foreground host refuses the retired file-sync binding before discovery or startup', () => {
-  assert.throws(()=>new ForegroundHost({root:path.resolve('unused-fixture'),piCatalogBinding:{providerId:'approved',discover(){throw Error('must not run')}}}),{code:'host_pi_catalog_file_sync_retired'})
 })

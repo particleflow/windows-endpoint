@@ -3,8 +3,8 @@ import { writeSync, fsyncSync } from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { EndpointError, validateConfig, validateDirectory, verifyBundle, isNativeRuntimeConfig, connectorConfigReference } from './endpoint.mjs'
-import { deploymentLayout, deploymentReferences, hostReferenceLayout, errorDetails } from './deployment.mjs'
+import { EndpointError, validateConfig, validateDirectory, connectorConfigReference } from './endpoint.mjs'
+import { deploymentLayout, hostReferenceLayout, errorDetails } from './deployment.mjs'
 import { acquireLeases, leaseKey, LifecycleError, StateStore } from './lifecycle.mjs'
 import { createExplicitRuntime, validateRuntimeRequest, RuntimeError } from './runtime.mjs'
 import { nativePiCatalogHostOptions } from './pi-native-catalog-profile.mjs'
@@ -17,7 +17,6 @@ export class HostError extends Error {
 }
 const safeCode = error => error instanceof HostError || error instanceof LifecycleError || error instanceof EndpointError || error instanceof RuntimeError ? error.code :
   ['EACCES', 'EPERM', 'EROFS'].includes(error?.code) ? 'host_storage_permission_denied' : error?.code === 'ENOSPC' ? 'host_storage_full' : 'host_operation_failed'
-const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 async function regular(file, limit = Infinity) {
   const st = await fs.lstat(file)
   if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || st.size > limit) throw new HostError('host_input_unsafe')
@@ -28,10 +27,7 @@ async function ensureDirectory(directory) {
   await validateDirectory(directory)
 }
 function validatedStatus(value) {
-  const fields = ['schema', 'owner', 'runId', 'pid', 'updatedAt', 'phase', 'health', 'attention', 'configuration', 'components', 'connection', 'componentLifecycle', 'transfer', 'evidence', 'ready', 'desktop', 'agent', 'transferAutomaticRecovery', 'log']
-  // Earlier schema-1 observations lack control availability. Accept that exact
-  // older shape as unknown, without inferring an open channel from a live PID.
-  if (value && Object.hasOwn(value, 'control')) fields.push('control')
+  const fields = ['schema', 'owner', 'runId', 'pid', 'updatedAt', 'phase', 'control', 'health', 'attention', 'configuration', 'components', 'connection', 'componentLifecycle', 'transfer', 'evidence', 'ready', 'desktop', 'agent', 'transferAutomaticRecovery', 'log']
   if (value && Object.hasOwn(value, 'piCatalog')) fields.push('piCatalog')
   if (value && Object.hasOwn(value, 'piCatalogDeferred')) fields.push('piCatalogDeferred')
   const code = item => item === null || typeof item === 'string' && /^[a-z_]{1,80}$/.test(item)
@@ -41,7 +37,7 @@ function validatedStatus(value) {
   if (!/^[a-f0-9-]{36}$/.test(value.runId) || !Number.isSafeInteger(value.pid) || value.pid < 1 || !['starting', 'running', 'stopping', 'stopped', 'failed', 'stop_failed'].includes(value.phase) || !['needs_attention', 'blocked', 'observed_fixture', 'observed_components'].includes(value.health) || !code(value.attention)) invalid()
   if (!['unverified', 'missing', 'loaded', 'invalid', 'changed_restart_required'].includes(value.configuration) || !['unavailable_unqualified', 'unavailable_missing', 'unavailable_invalid', 'synthetic_fixture', 'verified_local'].includes(value.components) || !['unverified', 'authorization_unverified', 'authorization_required', 'online_snapshot', 'offline', 'connecting', 'authenticating', 'stopped', 'needs_attention', 'recovering'].includes(value.connection)) invalid()
   if (!['host_process_only', 'synthetic_components', 'native_components'].includes(value.evidence) || value.desktop !== 'unavailable' || value.agent !== 'unavailable_unqualified' || !['unverified', 'recording', 'capacity_reached', 'write_failed'].includes(value.log)) invalid()
-  if (Object.hasOwn(value, 'control') && !['unverified', 'stdin_open', 'stdin_closed'].includes(value.control)) invalid()
+  if (!['unverified', 'stdin_open', 'stdin_closed'].includes(value.control)) invalid()
   if (Object.hasOwn(value, 'piCatalog') && !['unverified', 'updated', 'unchanged', 'unavailable', 'cancelled', 'conflict'].includes(value.piCatalog)) invalid()
   if (Object.hasOwn(value, 'piCatalogDeferred') && (!Number.isSafeInteger(value.piCatalogDeferred) || value.piCatalogDeferred < 0)) invalid()
   if (value.componentLifecycle !== null) {
@@ -53,8 +49,7 @@ function validatedStatus(value) {
 }
 
 export class ForegroundHost {
-  constructor({ root, emit = () => {}, createTestRuntime = null, inheritedHostLease = null, runStart = Date.now(), piCatalogBinding = null, piNativeCatalog=null, requestedPiCatalogProvider=null }) {
-    if(piCatalogBinding!==null)throw new HostError('host_pi_catalog_file_sync_retired')
+  constructor({ root, emit = () => {}, createTestRuntime = null, inheritedHostLease = null, runStart = Date.now(), piNativeCatalog=null, requestedPiCatalogProvider=null }) {
     this.root = root; this.layout = deploymentLayout(root)
     this.stateDirectory = path.join(this.layout.data, 'endpoint')
     this.stopFile = path.join(this.stateDirectory, 'stop-request.json')
@@ -214,18 +209,10 @@ export class ForegroundHost {
         if (raw === null) { this.configuration = 'missing'; throw new HostError('host_configuration_missing') }
         let config
         try { config = validateConfig(JSON.parse(raw)) } catch { throw new HostError('host_configuration_invalid') }
-        if (config.schema === 1) {
-          const expected = deploymentReferences(this.root, { manifestSha256: config.manifestSha256, nasOrigin: config.nasOrigin, deviceId: config.deviceId, runtimeId: config.runtimeId, instanceId: config.instanceId, session: config.session })
-          for (const key of ['sourceRoot','herdrConfigRoot','herdrStateRoot','agenvoConfigDir','piConfigDir','transferConfigDir','transferStateDir']) {
-            if (!samePath(config[key], expected[key])) throw new HostError('host_configuration_root_mismatch')
-          }
-          try { await verifyBundle(config.bundleRoot, config.manifestSha256) }
-          catch (error) { this.components = error.code === 'ENOENT' ? 'unavailable_missing' : 'unavailable_invalid' }
-        }
         this.config = config; this.configuration = 'loaded'
       }
       const config = this.config
-      const incompatible = config.schema === 1 ? [] : hostReferenceLayout(this.root, config).references.filter(ref => !ref.compatible).map(ref => ref.role)
+      const incompatible = hostReferenceLayout(this.root, config).references.filter(ref => !ref.compatible).map(ref => ref.role)
       this.attention = incompatible.length ? 'host_reference_overlap' : null
       const piBlocked = incompatible.some(role => role === 'piConfigDir' || role.startsWith('programs.pi'))
       const packageRoot = path.dirname(fileURLToPath(import.meta.url))
@@ -318,17 +305,17 @@ export async function readHostStatus(root) {
   await validateDirectory(directory)
   const value = validatedStatus(JSON.parse(await regular(path.join(directory, 'host-status.json'), 32768)))
   // Cached disk data never proves a process or a PC capability is alive.
-  return { ...value, control: value.control ?? 'unverified', observation: 'cached', ready: false, transferAutomaticRecovery: false }
+  return { ...value, observation: 'cached', ready: false, transferAutomaticRecovery: false }
 }
 
-export async function runForeground({ root, input = process.stdin, output = process.stdout, createTestRuntime = null, inheritedHostLease = null, runStart = Date.now(), piCatalogBinding = null, piNativeCatalog=null, requestedPiCatalogProvider=null, recoveryError, tickMs = 1000 }) {
+export async function runForeground({ root, input = process.stdin, output = process.stdout, createTestRuntime = null, inheritedHostLease = null, runStart = Date.now(), piNativeCatalog=null, requestedPiCatalogProvider=null, recoveryError, tickMs = 1000 }) {
   let resolveDone, stopping = false, timer, buffer = ''
   const report = error => { void host.recordError(error).catch(() => {}) }
   const done = new Promise(resolve => { resolveDone = resolve })
   const emit = value => {
     try { if (!output.destroyed && output.writable) output.write(`${JSON.stringify(value)}\n`) } catch (error) { report(error) }
   }
-  const host = new ForegroundHost({ root, emit, createTestRuntime, inheritedHostLease, runStart, piCatalogBinding, piNativeCatalog, requestedPiCatalogProvider })
+  const host = new ForegroundHost({ root, emit, createTestRuntime, inheritedHostLease, runStart, piNativeCatalog, requestedPiCatalogProvider })
   host.control = input.readableEnded || input.destroyed ? 'stdin_closed' : 'stdin_open'
   const stop = async (reason, trigger = 'stop_command') => {
     host.stopTrigger ||= trigger

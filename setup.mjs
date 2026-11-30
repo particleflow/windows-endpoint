@@ -59,7 +59,7 @@ export async function setupEndpoint({ from, root, source, manifestSha256, transf
   const inputRaw = await boundedRead(from, 65536)
   let input = parse(inputRaw), selection = null
   if (browseSourceRoot) {
-    demand([2, 3].includes(input?.schema), 'setup_reference_configuration_required')
+    demand(isNativeRuntimeConfig(input), 'setup_reference_configuration_required')
     const { pickDirectory } = await import('./directory-selection.mjs')
     selection = await pickDirectory({ initialPath: typeof input.sourceRoot === 'string' && path.isAbsolute(input.sourceRoot) ? input.sourceRoot : null },
       chooseDirectory ? { choose: chooseDirectory } : undefined)
@@ -69,11 +69,10 @@ export async function setupEndpoint({ from, root, source, manifestSha256, transf
   }
   const packageReferences = installProgramReferences ? { source, target: path.join(layout.packages, manifestSha256) } : null
   const config = packageReferences ? installedProgramReferences(input, source, packageReferences.target) : validateConfig(input)
-  demand([2, 3].includes(config.schema), 'setup_reference_configuration_required')
   demand(!isWindowsUNCWorkspacePath(config.sourceRoot) || verified.manifest?.workspace_unc_source_root === true, 'deployment_unc_workspace_unsupported')
-  demand(!isNativeRuntimeConfig(config) || verified.manifest?.native_runtime, 'deployment_native_connector_missing')
-  demand(!isNativeRuntimeConfig(config) || verified.manifest?.native_runtime_project_root, 'deployment_native_project_root_unsupported')
-  demand(!isNativeRuntimeConfig(config) || !config.transferConfigDir || verified.manifest?.native_transfer_directory_pair === true && verified.manifest.native_transfer_direct_cli === true, 'deployment_transfer_directories_unsupported')
+  demand(verified.manifest?.native_runtime, 'deployment_native_connector_missing')
+  demand(verified.manifest?.native_runtime_project_root, 'deployment_native_project_root_unsupported')
+  demand(!config.transferConfigDir || verified.manifest?.native_transfer_directory_pair === true && verified.manifest.native_transfer_direct_cli === true, 'deployment_transfer_directories_unsupported')
   const request = validateRuntimeRequest({ schema: 2, mode: 'existing-installations', transfer }, config)
   const references = hostReferenceLayout(root, config)
   demand(references.compatible, 'host_reference_overlap')
@@ -115,7 +114,7 @@ export async function setupEndpoint({ from, root, source, manifestSha256, transf
   // The existing install transaction reacquires the same ownership leases and
   // rechecks config bytes. A concurrent start defers installation, never stops it.
   let preflightConfig = config
-  if (isNativeRuntimeConfig(config) && config.programs.connectorPackage === undefined) {
+  if (config.programs.connectorPackage === undefined) {
     preflightConfig = { ...config, programs: { ...config.programs, connectorPackage: path.dirname(path.dirname(path.join(source, catalog.nativeRuntime.entry))) } }
   }
   const preflight = await doctor(preflightConfig)

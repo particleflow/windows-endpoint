@@ -46,7 +46,7 @@ share, create a folder, elevate, or modify a binding. It returns `selected/path`
 or `cancelled`, always `configurationChanged:false`.
 
 `configure --from FILE --root DIR --browse-source-root native` saves a selection
-as the local default `sourceRoot` for **fresh** schema 2/3 references using the
+as the local default `sourceRoot` for **fresh** schema 3 references using the
 existing writer and validation. Cancel writes nothing. Existing configurations
 remain exclusive and all overlap checks remain in place. An installed default
 cannot be silently changed under old sessions/queues with this command.
@@ -69,7 +69,7 @@ disable that NAS action, not local directory selection. Neither a saved
 label nor a selected path proves LAN/authentication or grants task execution.
 
 Memoh workdir browsing and task `WorkDir` validation already accept Windows UNC.
-The endpoint now accepts UNC only for schema 2/3 `sourceRoot` and the associated
+The endpoint now accepts UNC only for schema 3 `sourceRoot` and the associated
 workspace/attempt reads. Program paths, private component configuration and host
 installation paths keep their original local-drive restrictions. Existing
 filesystem/reparse checks still run; a selected or syntactically valid

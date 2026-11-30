@@ -1,4 +1,4 @@
-// Explicit inert component, not Herdr/Agenvo. Only its owning fixture can use
+// Explicit inert component, not an official program. Only its owning fixture can use
 // this inherited IPC channel. It never accepts network or arbitrary commands.
 const timer = setInterval(() => {}, 1000)
 // Fixture containment only. NativeDriver/official children have no matching

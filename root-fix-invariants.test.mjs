@@ -14,7 +14,7 @@ import { ForegroundHost, readHostStatus, runForeground } from './host.mjs'
 import { NativeRuntimeConnector } from './native-connector.mjs'
 import { validateInstalledConfiguration } from './installed.mjs'
 import { captureSessionContinuation } from './session-continuation.mjs'
-import { deploymentReferences } from './deployment.mjs'
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { aclChildProcessOptions } from './test-support/pi-catalog-acl.mjs'
 
 function makeNativeConfig(root, overrides = {}) {
@@ -242,14 +242,7 @@ test('invariant: stdin EOF does not stop foreground host, stale host-status stay
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ep-inv-eof-')))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const deviceId = randomUUID()
-  const cfg = deploymentReferences(root, {
-    manifestSha256: 'a'.repeat(64),
-    nasOrigin: 'https://nas.example.test',
-    deviceId,
-    runtimeId: deviceId,
-    instanceId: 'fixture-inst',
-    session: 'default',
-  })
+  const cfg = { ...(await nativeInstalledFixture(t)).config, deviceId, runtimeId: deviceId }
   await fs.mkdir(path.join(root, 'config'), { recursive: true })
   await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(cfg))
 
@@ -307,14 +300,7 @@ async function runningStatusFixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ep-inv-lock-')))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const deviceId = randomUUID()
-  const cfg = deploymentReferences(root, {
-    manifestSha256: 'a'.repeat(64),
-    nasOrigin: 'https://nas.example.test',
-    deviceId,
-    runtimeId: deviceId,
-    instanceId: 'fixture-inst',
-    session: 'default',
-  })
+  const cfg = { ...(await nativeInstalledFixture(t)).config, deviceId, runtimeId: deviceId }
   await fs.mkdir(path.join(root, 'config'), { recursive: true })
   await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(cfg))
 
@@ -445,14 +431,7 @@ test('invariant negative: handoff, maintenance marker, and corrupt lifecycle.jso
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `ep-inv-neg-${kind}-`)))
     t.after(() => fs.rm(root, { recursive: true, force: true }))
     const deviceId = randomUUID()
-    const cfg = deploymentReferences(root, {
-      manifestSha256: 'a'.repeat(64),
-      nasOrigin: 'https://nas.example.test',
-      deviceId,
-      runtimeId: deviceId,
-      instanceId: 'fixture-inst',
-      session: 'default',
-    })
+    const cfg = { ...(await nativeInstalledFixture(t)).config, deviceId, runtimeId: deviceId }
     await fs.mkdir(path.join(root, 'config'), { recursive: true })
     await fs.mkdir(path.join(root, 'data/endpoint'), { recursive: true })
     await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(cfg))

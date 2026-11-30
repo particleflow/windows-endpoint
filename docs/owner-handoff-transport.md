@@ -14,8 +14,7 @@ describe stopped program changes. Existing unknown operations and Pi sessions
 are preserved, not resubmitted during a program switch.
 
 The earlier transport inspection used Memoh
-`acdb3c7aba0931929243921271abbb63afc54024`, Agenvo
-`a89415e557c415faf5626354f8e87233eb69d877` and Herdr
+`acdb3c7aba0931929243921271abbb63afc54024` and Herdr
 `5bd900d88c80d95f5b145397e45bbeea398b8165`. Its synthetic relay probe covered
 request correlation and uncertain replies, but did not verify real owner OAuth,
 admission fencing, a stop handoff, task recovery or production PC/NAS traffic.

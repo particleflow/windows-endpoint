@@ -4,13 +4,13 @@ import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import { readSessionHistory, observeExistingSession } from './session-diagnostics.mjs'
 import { inspectInstalled } from './installed.mjs'
-import { installedFixture, nativeInstalledFixture } from './test-support/installed-fixture.mjs'
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 
 const savedFile = c => path.join(c.herdrConfigRoot, 'sessions', c.session, 'session.json')
 const pi = { source: 'herdr:pi', agent: 'pi', kind: 'path', value: 'PRIVATE_SYNTHETIC_PI_SESSION' }
 const history = { version: 3, workspaces: [{ custom_name: 'PRIVATE_SYNTHETIC_TITLE', identity_cwd: 'PRIVATE_SYNTHETIC_CWD', tabs: [{ panes: { 1: { cwd: 'PRIVATE_SYNTHETIC_CWD', agent_session: pi, launch_argv: ['PRIVATE_SYNTHETIC_COMMAND'] } } }] }] }
 test('historical workspaces and Pi references are projected without text disclosure or restore claims', async t => {
-  const f = await installedFixture(t), file = savedFile(f.config), bytes = JSON.stringify(history)
+  const f = await nativeInstalledFixture(t), file = savedFile(f.config), bytes = JSON.stringify(history)
   await f.write(file, bytes)
   const result = await readSessionHistory(f.config)
   assert.equal(result.state, 'history_present'); assert.equal(result.workspaceCount, 1); assert.equal(result.paneCount, 1); assert.equal(result.piSessionReferences, 1)
@@ -18,17 +18,17 @@ test('historical workspaces and Pi references are projected without text disclos
   assert.ok(!JSON.stringify(result).includes('PRIVATE_SYNTHETIC'))
   assert.equal(await fs.readFile(file, 'utf8'), bytes)
 })
-test('missing, empty, legacy, newer and malformed snapshots remain distinct and unchanged', async t => {
-  const f = await installedFixture(t), file = savedFile(f.config)
+test('missing, empty, newer and malformed snapshots remain distinct and unchanged', async t => {
+  const f = await nativeInstalledFixture(t), file = savedFile(f.config)
   assert.equal((await readSessionHistory(f.config)).state, 'absent')
-  for (const [raw, state] of [[JSON.stringify({ version: 3, workspaces: [] }), 'empty_current_format'], [JSON.stringify({ ...history, version: 2 }), 'legacy_requires_native_validation'], [JSON.stringify({ ...history, version: 4 }), 'newer_format'], ['{}', 'unrecognized_structure'], ['{', 'invalid_json']]) {
+  for (const [raw, state] of [[JSON.stringify({ version: 3, workspaces: [] }), 'empty_current_format'], [JSON.stringify({ ...history, version: 4 }), 'newer_format'], ['{}', 'unrecognized_structure'], ['{', 'invalid_json']]) {
     await f.write(file, raw)
     assert.equal((await readSessionHistory(f.config)).state, state)
     assert.equal(await fs.readFile(file, 'utf8'), raw)
   }
 })
 test('oversized and linked snapshot files are uninspected rather than classified as corrupted', async t => {
-  const f = await installedFixture(t), file = savedFile(f.config)
+  const f = await nativeInstalledFixture(t), file = savedFile(f.config)
   await f.write(file, '{}'); await fs.truncate(file, 4 * 1024 ** 2 + 1)
   assert.equal((await readSessionHistory(f.config)).state, 'over_read_limit')
   assert.equal((await fs.stat(file)).size, 4 * 1024 ** 2 + 1)

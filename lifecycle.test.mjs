@@ -255,7 +255,7 @@ test('single instance protects shared identity even with another config location
   const { lifecycle, create, directory } = await fixture(t)
   await lifecycle.start()
   await assert.rejects(create().start(), /endpoint_already_owned/)
-  const keys = await leaseKeys({ deviceId: 'device', herdrConfigRoot: directory, session: 'one', agenvoConfigDir: directory })
+  const keys = await leaseKeys({ deviceId: 'device', herdrConfigRoot: directory, session: 'one', connector: { enrollmentFile: directory } })
   assert.equal(keys[0], 'device:device')
   await lifecycle.stop()
   const next = create(); await next.start(); await next.stop()
@@ -503,7 +503,7 @@ test('lifecycle journal never alters original files, session or transfer journal
 })
 
 test('shared managed environment removes all reserved pollution, not just overlay keys', () => {
-  const config = { bundleRoot: '/bundle', herdrConfigRoot: '/config/herdr', herdrStateRoot: '/state/herdr', agenvoConfigDir: '/agenvo', piConfigDir: '/pi' }
+  const config = { programs: { node: '/programs/node', herdr: '/programs/herdr', piPackage: '/programs/pi', piBin: '/programs/bin', gitRoot: '/programs/git' }, herdrConfigRoot: '/config/herdr', herdrStateRoot: '/state/herdr', piConfigDir: '/pi' }
   const env = managedEnvironment(config, { PATH: 'polluted', NODE_OPTIONS: '--require=bad', NODE_PATH: '/bad', BASH_ENV: '/bad', ENV: '/bad', HERDR_SESSION: 'bad', HERDR_SOCKET: '/bad', AGENVO_SECRET: 'bad', BASH_FUNC_bad: 'bad', SystemRoot: 'C:\\Windows' })
   for (const key of ['NODE_OPTIONS', 'NODE_PATH', 'BASH_ENV', 'ENV', 'HERDR_SESSION', 'HERDR_SOCKET', 'AGENVO_SECRET', 'BASH_FUNC_bad']) assert.equal(env[key], undefined)
   assert.equal(env.PATH.includes('polluted'), false)
@@ -636,8 +636,8 @@ test('unified stop drains in-flight transfer before stopping components or relea
 test('shared transfer state gets one endpoint lease even across devices and sessions', async t => {
   const { directory } = await fixture(t)
   for (const name of ['one', 'two', 'shared-state']) await fs.mkdir(path.join(directory, name))
-  const first = await leaseKeys({ deviceId: 'one', session: 'one', herdrConfigRoot: path.join(directory, 'one'), agenvoConfigDir: path.join(directory, 'one'), transferStateDir: path.join(directory, 'shared-state') })
-  const second = await leaseKeys({ deviceId: 'two', session: 'two', herdrConfigRoot: path.join(directory, 'two'), agenvoConfigDir: path.join(directory, 'two'), transferStateDir: path.join(directory, 'shared-state') })
+  const first = await leaseKeys({ deviceId: 'one', session: 'one', herdrConfigRoot: path.join(directory, 'one'), connector: { enrollmentFile: path.join(directory, 'one') }, transfer: {}, transferConfigDir: path.join(directory, 'config'), transferStateDir: path.join(directory, 'shared-state') })
+  const second = await leaseKeys({ deviceId: 'two', session: 'two', herdrConfigRoot: path.join(directory, 'two'), connector: { enrollmentFile: path.join(directory, 'two') }, transfer: {}, transferConfigDir: path.join(directory, 'config'), transferStateDir: path.join(directory, 'shared-state') })
   const release = await acquireLeases(first, directory)
   try { await assert.rejects(acquireLeases(second, directory), /endpoint_already_owned/) }
   finally { await release() }
@@ -646,7 +646,7 @@ test('shared transfer state gets one endpoint lease even across devices and sess
 
 const transferDecision = (state, error_class = 'none') => ({ schema: 'memoh.delivery.lifecycle.v1', state, next_due_at: null, error_class })
 const transferResult = (action, value, status = 0) => ({ status, stdout: JSON.stringify(action === 'advance-results' ?
-  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, associated: false } : value) })
+  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, registered: true, associated: false } : value) })
 
 for (const action of ['lifecycle-summary', 'advance-results']) {
   for (const failure of [

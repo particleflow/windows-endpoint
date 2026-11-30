@@ -1,3 +1,5 @@
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
+import path from 'node:path'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { TransferError, TransferLifecycle, transferCommand } from './transfer-lifecycle.mjs'
@@ -7,7 +9,7 @@ import { transferEnvironment } from './endpoint.mjs'
 const start = Date.parse('2026-10-22T18:00:00Z')
 const decision = (state, extras = {}) => ({ schema: 'memoh.delivery.lifecycle.v1', state, next_due_at: null, error_class: 'none', ...extras })
 const output = (action, value, status = 0) => ({ status, stdout: JSON.stringify(action === 'advance-results' ?
-  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, associated: false } : value) })
+  { ...value, delivery_id: 'original-delivery', phase: 'uploading', offset: 3, admitted: true, registered: true, associated: false } : value) })
 function fixture(respond) {
   let now = start
   const calls = []
@@ -163,7 +165,7 @@ for (const status of [0, 1]) {
   test(`inbound download decision with exit ${status} retains retry and restart without completing or replaying a task`, async () => {
     const waiting = decision('waiting', { error_class: 'transient', next_due_at: '2026-10-22T18:05:00Z' })
     const { transfer, calls, time } = fixture(action => action === 'lifecycle-summary' ? output(action, decision('due')) : {
-      status, stdout: JSON.stringify({ ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 0, admitted: true, associated: false }),
+      status, stdout: JSON.stringify({ ...waiting, delivery_id: 'original-download', phase: 'queued', offset: 0, admitted: true, registered: true, associated: false }),
     })
     await transfer.tick()
     assert.equal(transfer.snapshot().attention, null); assert.deepEqual(transfer.snapshot().decision, waiting)
@@ -245,9 +247,11 @@ test('stop during preflight cancels before invocation without inventing a failed
   assert.equal(transfer.snapshot().state, 'stopped')
 })
 
-test('native command uses only fixed finite actions and official shared roots', async () => {
-  const config = { bundleRoot: '/bundle', sourceRoot: '/source', herdrConfigRoot: '/config/herdr', herdrStateRoot: '/state/herdr', agenvoConfigDir: '/agenvo', piConfigDir: '/pi', transferConfigDir: '/config/herdr/plugins/config/memoh.delivery', transferStateDir: '/state/herdr/plugins/memoh.delivery' }
-  for (const action of ['enqueue-result', 'advance-snapshot', 'cancel', 'retire']) assert.throws(() => transferCommand(config, action), /transfer_action_rejected/)
+test('native command uses only fixed finite actions and official shared roots', async t => {
+  const { config } = await nativeInstalledFixture(t)
+  Object.assign(config, { transfer: { pluginRoot: path.join(config.herdrConfigRoot, 'producer') },
+    transferConfigDir: path.join(config.herdrConfigRoot, 'plugins/config/memoh.delivery'), transferStateDir: path.join(config.herdrStateRoot, 'plugins/memoh.delivery') })
+  for (const action of ['enqueue-result', 'cancel', 'retire']) assert.throws(() => transferCommand(config, action), /transfer_action_rejected/)
   assert.deepEqual(transferCommand(config, 'advance-results').args, ['-action', 'advance-results'])
   const env = transferEnvironment(config, { HERDR_PLUGIN_CONFIG_DIR: 'polluted', HERDR_PLUGIN_STATE_DIR: 'polluted', NODE_OPTIONS: '--require=bad' })
   assert.equal(env.HERDR_PLUGIN_CONFIG_DIR, config.transferConfigDir)

@@ -13,8 +13,7 @@ nonsecret reference in the selected profile's native extensions directory.
 The explicit stopped `deploy prepare-pi-catalog` transaction publishes that
 reference without replacing settings/models/auth or editing ACLs. The actual
 selected deploy/foreground host preflight and binding are implemented locally.
-No extra task argv, SDK instance or service is used. The older explicit
-settings.extensions/namespaced binding remains readable for compatibility.
+No extra task argv, SDK instance or service is used.
 See [the completed local product wiring](pi-native-catalog-product-wiring.md)
 for the exact normal entry, transaction, directed evidence and Windows limits.
 

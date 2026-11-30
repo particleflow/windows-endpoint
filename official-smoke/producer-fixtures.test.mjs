@@ -5,9 +5,9 @@ import path from 'node:path'
 import os from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { catalog, digest } from '../endpoint.mjs'
-import { testNames, fixturePlan, completedTests, completedAPIBaseCases, completedTaskAPIBaseCases, networkTests, downloadTests, cliDownloadTests, publicationMigrationTests, budgetTests, cliBudgetTests, registrationTests, cliRegistrationTests, verifyProducerBundle } from './producer-fixtures.mjs'
+import { testNames, fixturePlan, completedTests, completedAPIBaseCases, completedTaskAPIBaseCases, networkTests, downloadTests, cliDownloadTests, budgetTests, cliBudgetTests, registrationTests, cliRegistrationTests, verifyProducerBundle } from './producer-fixtures.mjs'
 
-const native = ['TestWindowsNativeActiveJournal', 'TestWindowsNativePublicationBucketBudget', 'TestWindowsNativePublicationMigrationProcessCrash', 'TestWindowsNativePublicationNewCase', 'TestWindowsNativeNewCore', 'TestWindowsConfigurationAcceptsInheritedUserAccess', 'TestLegacyHistoryFrameRoundTripAndRecovery']
+const native = ['TestWindowsNativeActiveJournal', 'TestWindowsNativePublicationBucketBudget', 'TestWindowsNativePublicationNewCase', 'TestWindowsNativeNewCore', 'TestWindowsConfigurationAcceptsInheritedUserAccess']
 const cli = ['TestCLIPathChild', 'TestCLIPathTLSRestartAndLostResponses']
 const output = names => names.map(n => `=== RUN   ${n}\n--- PASS: ${n} (0.01s)`).join('\n') + '\nPASS\n'
 
@@ -18,17 +18,17 @@ test('native network configuration coverage requires the shared network and conf
   assert.throws(() => completedTests(output(networkTests).replace('--- PASS:', '--- SKIP:'), networkTests))
 })
 
-test('default download and old publication recovery require the fixed producer cases without skips', () => {
-  assert.equal(downloadTests.length, 3); assert.equal(cliDownloadTests.length, 1); assert.equal(publicationMigrationTests.length, 1)
-  for (const names of [downloadTests, cliDownloadTests, publicationMigrationTests]) {
+test('default download coverage requires the fixed producer cases without skips', () => {
+  assert.equal(downloadTests.length, 3); assert.equal(cliDownloadTests.length, 1)
+  for (const names of [downloadTests, cliDownloadTests]) {
     assert.deepEqual(completedTests(output(names), names), names)
     assert.throws(() => completedTests(output(names.slice(1)), names))
     assert.throws(() => completedTests(output(names).replace('--- PASS:', '--- SKIP:'), names))
   }
 })
 
-test('budget coverage requires all five library tests and the actual CLI dispatcher test', () => {
-  assert.equal(budgetTests.length, 5); assert.equal(cliBudgetTests.length, 1)
+test('budget coverage requires the current library and CLI dispatcher tests', () => {
+  assert.equal(budgetTests.length, 1); assert.equal(cliBudgetTests.length, 1)
   for (const names of [budgetTests, cliBudgetTests]) {
     assert.deepEqual(completedTests(output(names), names), names)
     assert.throws(() => completedTests(output(names.slice(1)), names))
@@ -51,9 +51,9 @@ test('binary inventory partitions exactly once and selects every original subtes
   assert.deepEqual(groups.flatMap(g => g.tests).sort(), [...native, ...cli].sort())
   for (const name of [...native, ...cli]) assert.equal(groups.filter(g => new RegExp(g.pattern).test(name)).length, 1)
   assert.ok(groups.every(g => !g.pattern.includes('/') && g.timeout === '5m'))
-  assert.deepEqual(groups.find(g => g.name === 'native-active-journal').tests, ['TestWindowsNativeActiveJournal', 'TestLegacyHistoryFrameRoundTripAndRecovery'])
+  assert.deepEqual(groups.find(g => g.name === 'native-active-journal').tests, ['TestWindowsNativeActiveJournal'])
   assert.ok(groups.find(g => g.name === 'native-core').tests.includes('TestWindowsConfigurationAcceptsInheritedUserAccess'))
-  assert.deepEqual(testNames(native.join('\r\n') + '\r\n', 'Test(WindowsNative|WindowsConfigurationAcceptsInheritedUserAccess|LegacyHistoryFrameRoundTripAndRecovery)'), native)
+  assert.deepEqual(testNames(native.join('\r\n') + '\r\n', 'Test(WindowsNative|WindowsConfigurationAcceptsInheritedUserAccess)'), native)
 })
 test('empty, duplicate, malformed or unexpected test inventory cannot authorize a partial plan', () => {
   for (const raw of ['', native[0] + '\n' + native[0], 'PASS', 'TestWindowsNativeX|.*', 'TestUnrelated']) assert.throws(() => testNames(raw, 'TestWindowsNative'))

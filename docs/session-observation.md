@@ -29,11 +29,8 @@ own format migration and restoration. This endpoint does neither. It does not
 change `resume_agents_on_restore`, import NAS Bot history, open Pi session files,
 write snapshots or run saved commands.
 
-The existing Memoh producer at
-[`4c880e07ecdff1b6caadd86348779603fce9e8aa`](https://github.com/particleflow/Memoh/blob/4c880e07ecdff1b6caadd86348779603fce9e8aa/internal/agenvo/pi_batch_service.go)
-creates attempt-specific workspaces/tabs. Its
-[Pi batch contract](https://github.com/particleflow/Memoh/blob/4c880e07ecdff1b6caadd86348779603fce9e8aa/internal/agenvo/pi_batch.go)
-retains the attempt, Pi session ID, output and result receipt. A visible Herdr
+The existing Memoh producer creates attempt-specific workspaces and tabs. Its
+Pi batch contract retains the attempt, Pi session ID, output and result receipt. A visible Herdr
 pane or a Pi conversation reference cannot replace that task record. Unknown
 attempts must be reconciled by their existing owner, never automatically replayed.
 

@@ -70,7 +70,7 @@ deployment writers no longer generate or activate it:
 | Location | Purpose |
 | --- | --- |
 | `config/endpoint.json` | User-supplied component references and existing identities |
-| `config/herdr`, `config/agenvo` | Existing official component configuration |
+| `config/herdr` | Existing official component configuration |
 | `config/herdr/plugins/config/memoh.delivery` | Existing transfer plugin configuration |
 | `data/exports`, `data/herdr`, `data/pi` | Source exports and official state |
 | `data/herdr/plugins/memoh.delivery` | Existing producer journal, never rewritten by the host |
@@ -80,11 +80,7 @@ deployment writers no longer generate or activate it:
 
 Use `packaging/endpoint.native-runtime.example.json` for schema 3 and the existing
 installation entry. It references official programs and the existing native
-Runtime enrollment without copying profiles or credentials. The old schema-1
-and schema-2 input shapes remain decodable for original metadata/history, but
-runtime requests, commands and launch plans return `legacy_execution_retired`.
-They cannot be used to activate an old connector. Historical configuration
-location checks still reject silently relocating original state.
+Runtime enrollment without copying profiles or credentials.
 
 For historical schema-2 metadata,
 only the endpoint's own configuration, lifecycle/status journal and host logs use
@@ -97,9 +93,7 @@ Reference acceptance does not grant ownership of an external process or permissi
 to resume a historical task.
 `configure --from FILE --root DIR` accepts complete schema-3 references only,
 saves their existing paths unchanged and checks that they do not overlap the
-host-owned config/data/log directories. Schema 1/2 writes are refused before
-any picker, package mapping or output access. `deploy status` can still read
-their saved selection records without enabling recovery or execution.
+host-owned config/data/log directories.
 
 Missing or invalid configuration is observable while the host runs. The host keeps the first valid configuration for the rest of the run. Edits take effect on the next start. Missing bundles and runtime requests leave the affected components unavailable. The official Runtime reports authentication and connection state.
 

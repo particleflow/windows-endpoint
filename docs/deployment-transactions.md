@@ -48,9 +48,7 @@ requires native Runtime support. It copies to a fresh `.pending-*`, flushes each
 file, verifies the complete copy and renames it once to its content hash. If
 staging throws, it removes its own pending directory and propagates the original
 error, including a rename error. A valid publication found before copying is
-idempotent. Corrupt or unowned content is retained and refused. No `bundle.json`
-writer or public all-component staging entry remains.
-The old bundle verifier is a read-only historical inventory check.
+idempotent. Corrupt or unowned content is retained and refused.
 
 The generic transaction engine has no default verifier/stager for retired
 components. Its production adapter supplies native candidate verification and
@@ -110,14 +108,10 @@ Recovery retains uncertainty if state or work changed. Atomic publication errors
 leave the previous complete journal and temporary evidence intact. These checks
 cover process interruption; they do not prove physical power-loss durability.
 
-`deploy status` for schema 1/2 reads only the saved bounded selection journal,
-including original pending state. It does not acquire a lease, verify old
-executables, inspect private component config, recover, stage or execute. Old
-receipts and unknown data remain in their original locations. Native status
+`deploy status` reads the saved bounded selection journal and pending state. Native status
 continues to report verified inventory and retained unknown entries.
 
 No cleanup policy adopts or deletes unrecorded files. Test fixtures check
 install/update/rollback, same-operation recovery, owned-process interruption and
 preservation of original synthetic data. They do not establish production
 transfer TLS, non-admin/ACL acceptance, live Pi handoff or onsite migration.
-Schema 1 and 2 stay readable for saved selection. Writers refuse these configurations before resolving the private references.

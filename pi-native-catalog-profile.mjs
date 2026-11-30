@@ -20,11 +20,6 @@ const fail = code => { throw Object.assign(new Error(code), {code}) }
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const validProvider = v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,100}$/.test(v)
 const equalPath = (a,b) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b)
-async function requireNoPendingCatalogWrite(profileDir) {
-  try { await lstat(path.join(profileDir,'.pi-models-pending.json')) }
-  catch(error) { if(error.code==='ENOENT')return; fail('catalog_legacy_write_recovery_required') }
-  fail('catalog_legacy_write_recovery_required')
-}
 function settingsFrom(raw) {
   let settings
   try { settings = JSON.parse(raw.replace(/^\uFEFF/,'')) } catch { fail('catalog_settings_invalid') }
@@ -32,7 +27,7 @@ function settingsFrom(raw) {
   return settings
 }
 export function renderNativeCatalogReference(binding) {
-  nativeCatalogBindingFromSettings({[nativeCatalogSettingsKey]:binding})
+  validateNativeCatalogBinding(binding)
   const json = JSON.stringify(binding)
   return `// windows-endpoint-native-catalog-v1 ${json}\nimport { activateNativeCatalog } from ${JSON.stringify(pathToFileURL(binding.resource).href)}\nexport default function(pi) { activateNativeCatalog(pi,${json}) }\n`
 }
@@ -67,14 +62,11 @@ async function referenceBinding(profileDir) {
 }
 export async function prepareNativePiCatalogReference({profileDir,packageRoot,manifest,settingsRaw,modelsRaw,providerId,intervalMs=60000}) {
   checkProfile(profileDir); checkProvider(modelsRaw,providerId)
-  await requireNoPendingCatalogWrite(profileDir)
   await checkAutomaticReferenceDirectory(profileDir)
   const settings=settingsFrom(settingsRaw),resource=await packageEntry(packageRoot,manifest)
   // Never override a user's negative resource filter with an inferred glob.
   if ((settings.extensions ?? []).some(v=>v.startsWith('-')&&!v.startsWith('-builtin:'))) fail('catalog_native_extension_filter_requires_review')
-  const prior=nativeCatalogBindingFromSettings(settings)
-  if (prior) fail('catalog_native_settings_binding_already_present')
-  if ((settings.extensions ?? []).some(v=>[nativeCatalogPackage.entry,'pi-magpie-native-extension.mjs'].includes(path.basename(v)))) fail('catalog_native_duplicate_resource')
+  if ((settings.extensions ?? []).some(v=>path.basename(v)==='pi-magpie-native-extension.mjs')) fail('catalog_native_duplicate_resource')
   const binding={schema:1,mode:'pi-in-process',providerId,intervalMs,resource,profileDir}
   return {file:path.join(profileDir,'extensions',nativeCatalogReferenceName),bytes:renderNativeCatalogReference(binding),binding}
 }
@@ -85,30 +77,14 @@ export async function prepareTaskPiCatalog({ profileDir, sharedConfigDir, packag
   checkProfile(sharedConfigDir)
   checkProvider(modelsRaw, providerId)
   if (equalPath(profileDir, sharedConfigDir)) fail('catalog_task_profile_must_be_private')
-  await requireNoPendingCatalogWrite(profileDir)
-
   const selected = await nativePiCatalogHostOptions({ config:{piConfigDir:sharedConfigDir}, packageRoot, manifest, requestedProviderId:providerId })
   const settings = settingsFrom(settingsRaw)
-  const sourceSettings = settingsFrom(await readFile(path.join(sharedConfigDir,'settings.json'),'utf8').catch(error => {
-    if (error.code !== 'ENOENT') throw error
-    return '{}'
-  }))
-  const configured = nativeCatalogBindingFromSettings(sourceSettings)
-  const sharedBinding = configured ?? await referenceBinding(sharedConfigDir)
+  const sharedBinding = await referenceBinding(sharedConfigDir)
   if (!sharedBinding || sharedBinding.providerId !== selected.piNativeCatalog.providerId) fail('catalog_native_binding_required')
   const binding = { ...sharedBinding, profileDir, taskPrivate:true }
   const reference = path.join(profileDir,'extensions',nativeCatalogReferenceName)
-  let plan
-  if (configured) {
-    if (await lstat(reference).catch(error => { if (error.code !== 'ENOENT') throw error })) fail('catalog_native_duplicate_resource')
-    if (settings.extensions?.filter(ext => equalPath(ext,binding.resource)).length !== 1) fail('catalog_native_resource_not_loaded')
-    plan = { file:path.join(profileDir,'settings.json'), bytes:JSON.stringify({ ...settings, [nativeCatalogSettingsKey]:binding },null,2)+'\n' }
-  } else {
-    await checkAutomaticReferenceDirectory(profileDir)
-    if (nativeCatalogBindingFromSettings(settings)) fail('catalog_native_duplicate_resource')
-    if ((settings.extensions ?? []).some(ext => ext.startsWith('-')&&!ext.startsWith('-builtin:'))) fail('catalog_native_extension_filter_requires_review')
-    plan = { file:reference, bytes:renderNativeCatalogReference(binding) }
-  }
+  await checkAutomaticReferenceDirectory(profileDir)
+  if ((settings.extensions ?? []).some(ext => ext.startsWith('-')&&!ext.startsWith('-builtin:'))) fail('catalog_native_extension_filter_requires_review')
   const document = JSON.parse(modelsRaw.replace(/^\uFEFF/, ''))
   const next = mergePiCatalog(document, providerId, models)
   const provider = next.providers[providerId]
@@ -121,13 +97,12 @@ export async function prepareTaskPiCatalog({ profileDir, sharedConfigDir, packag
   return {
     modelsPath: path.join(profileDir, 'models.json'),
     modelsAfter: JSON.stringify(next, null, 2) + '\n',
-    ...plan,
+    file: reference,
+    bytes: renderNativeCatalogReference(binding),
   }
 }
 
-export function nativeCatalogBindingFromSettings(settings, { resource } = {}) {
-  const value = settings[nativeCatalogSettingsKey]
-  if (value === undefined) return null
+function validateNativeCatalogBinding(value, resource) {
   if (!object(value) || value.schema !== 1 || value.mode !== 'pi-in-process' || !validProvider(value.providerId)
     || !Number.isSafeInteger(value.intervalMs) || value.intervalMs <= 0 || value.intervalMs > 2147483647
     || typeof value.resource !== 'string' || !path.isAbsolute(value.resource)
@@ -160,56 +135,27 @@ function checkProvider(modelsRaw, providerId) {
   if (!validProvider(providerId) || !object(provider) || !Array.isArray(provider.models)) fail('catalog_existing_provider_required')
 }
 
-// Stage inside the owner's existing STOPPED profile transaction. Return exact
-// before/after bytes for its conflict check; do not apply this during `run`.
-// Stale/different package bindings require an explicit reviewed owner migration.
-export async function prepareNativePiCatalogProfile({ profileDir, packageRoot, manifest, settingsRaw, modelsRaw, providerId, intervalMs=60000 }) {
-  checkProfile(profileDir); checkProvider(modelsRaw,providerId)
-  await requireNoPendingCatalogWrite(profileDir)
-  if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0 || intervalMs > 2147483647) fail('catalog_interval_invalid')
-  const resource = await packageEntry(packageRoot,manifest), settings = settingsFrom(settingsRaw)
-  const binding = {schema:1,mode:'pi-in-process',providerId,intervalMs,resource}
-  const old = nativeCatalogBindingFromSettings(settings)
-  if (old && (old.providerId !== providerId || old.intervalMs !== intervalMs || !equalPath(old.resource,resource))) fail('catalog_native_binding_conflict')
-  const extensions = settings.extensions ?? []
-  for (const ext of extensions) {
-    if (['pi-magpie-native-extension.mjs',nativeCatalogPackage.entry].includes(path.basename(ext)) && !equalPath(ext,resource)) fail('catalog_native_duplicate_resource')
-  }
-  const matches = extensions.filter(ext => equalPath(ext,resource))
-  if (matches.length > 1) fail('catalog_native_duplicate_resource')
-  const next = {...settings,extensions:matches.length ? extensions : [...extensions,resource],[nativeCatalogSettingsKey]:binding}
-  return {settingsPath:path.join(profileDir,'settings.json'),settingsBefore:settingsRaw,
-    settingsAfter:old && matches.length ? settingsRaw : JSON.stringify(next,null,2)+'\n',
-    resource,requiresStoppedHost:true,piCatalogBinding:null}
-}
-
-// Read-only preflight for deploy run -> runForeground. An unprepared legacy
-// profile is compatible when no catalog opt-in was requested; opt-in cannot
-// silently fall back to the retired file writer. No configuration is repaired.
+// Read-only preflight for the selected profile's automatic reference.
 export async function nativePiCatalogHostOptions({ config, packageRoot, manifest, requestedProviderId=null }) {
   checkProfile(config.piConfigDir)
-  if(requestedProviderId!==null)await requireNoPendingCatalogWrite(config.piConfigDir)
+  const binding = await referenceBinding(config.piConfigDir)
+  if (!binding) {
+    if (requestedProviderId !== null) fail('catalog_native_profile_not_prepared')
+    return {piCatalogMode:'disabled',piNativeCatalog:null}
+  }
   let raw
   try { raw = await readFile(path.join(config.piConfigDir,'settings.json'),'utf8') }
   catch (error) { if (error.code !== 'ENOENT') fail('catalog_settings_unreadable'); raw = '{}' }
-  const settings = settingsFrom(raw), configured = nativeCatalogBindingFromSettings(settings), reference = await referenceBinding(config.piConfigDir)
-  if (configured && reference) fail('catalog_native_duplicate_resource')
-  const binding = configured ?? reference
-  if (!binding) {
-    if (requestedProviderId !== null) fail('catalog_native_profile_not_prepared')
-    return {piCatalogBinding:null,piCatalogMode:'disabled',piNativeCatalog:null}
-  }
-  await requireNoPendingCatalogWrite(config.piConfigDir)
+  const settings = settingsFrom(raw)
   if (requestedProviderId !== null && requestedProviderId !== binding.providerId) fail('catalog_native_provider_conflict')
-  if(binding.profileDir!==undefined&&!equalPath(binding.profileDir,config.piConfigDir))fail('catalog_native_profile_conflict')
+  if (binding.profileDir !== undefined && !equalPath(binding.profileDir,config.piConfigDir)) fail('catalog_native_profile_conflict')
   const resource = await packageEntry(packageRoot,manifest)
-  nativeCatalogBindingFromSettings({[nativeCatalogSettingsKey]:binding},{resource})
-  if (configured && settings.extensions?.filter(v => equalPath(v,resource)).length !== 1) fail('catalog_native_resource_not_loaded')
-  if (reference && (settings.extensions ?? []).some(v=>v.startsWith('-')&&!v.startsWith('-builtin:'))) fail('catalog_native_extension_filter_requires_review')
+  validateNativeCatalogBinding(binding,resource)
+  if ((settings.extensions ?? []).some(v=>v.startsWith('-')&&!v.startsWith('-builtin:'))) fail('catalog_native_extension_filter_requires_review')
   let modelsRaw
   try { modelsRaw = await readFile(path.join(config.piConfigDir,'models.json'),'utf8') } catch { fail('catalog_existing_provider_required') }
   checkProvider(modelsRaw,binding.providerId)
-  return {piCatalogBinding:null,piCatalogMode:'native',piCatalogProviderId:binding.providerId,
+  return {piCatalogMode:'native',piCatalogProviderId:binding.providerId,
     piNativeCatalog:{profileDir:config.piConfigDir,providerId:binding.providerId,resource}}
 }
 

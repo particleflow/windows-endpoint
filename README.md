@@ -19,9 +19,7 @@ for its separate component, authorization and business-readiness boundaries.
 The [existing-installation mode](docs/existing-installations-plan.md) references
 official programs/configuration directly, rechecks actual versions and starts
 the same owned lifecycle using schema 3 and an explicit official Herdr reference.
-Schema 1/2 configuration remains readable for original history and bindings;
-launch requests and plans fail with `legacy_execution_retired`. No legacy
-connector launch or stale-lock recovery is available. This does not enable
+This does not enable
 business-task upgrade handoff. It can explicitly reference the existing transfer
 plugin and queue. The endpoint checks the transfer configuration without
 requiring an upload credential file. Positive production TLS and file return
@@ -78,7 +76,7 @@ no Windows live handoff or automatic task replay is added.
 
 The finite consumer coalesces hints, honors producer deadlines and drains an
 invocation before shutdown. The current candidate source is Memoh
-`d28434e231621efe340342c81102fdb36ca89041` / plugin 0.10.1; CI builds it using its
+`6efead1657cf038f521f07e9590b70fdad78e882` / plugin 0.10.1; CI builds it using its
 unchanged source build script. The optional LAN policy is read from the same
 Herdr plugin config root. `configure` reports the policy path without copying
 addresses into endpoint configuration. Queued transfers use the current producer

@@ -9,14 +9,9 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const reject = code => { throw Object.assign(new Error(code), { code }) }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 function binding(config) {
-  const keys = ['deviceId', 'runtimeId', 'instanceId', 'session', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'agenvoConfigDir', 'piConfigDir']
-  const values = [...keys.map(k => config[k]), config.transfer || null]
-  // Preserve legacy hashes exactly. A native connection reference remains part
-  // of this local data binding, never an authenticated NAS identity assertion.
-  if (config.schema === 3) values.push(config.connector.kind, config.connector.enrollmentFile)
-  // An explicit direct-CLI directory pair is part of the selected data identity.
-  // Keep every pre-pair binding byte unchanged when the pair is absent.
-  if (config.schema === 3 && Object.hasOwn(config, 'transferConfigDir')) values.push(config.transferConfigDir, config.transferStateDir)
+  const keys = ['deviceId', 'runtimeId', 'instanceId', 'session', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir']
+  const values = [...keys.map(k => config[k]), config.transfer || null, config.connector.kind, config.connector.enrollmentFile]
+  if (Object.hasOwn(config, 'transferConfigDir')) values.push(config.transferConfigDir, config.transferStateDir)
   return hash(JSON.stringify(values))
 }
 function ordinary(raw) {
@@ -49,11 +44,7 @@ export async function verifySessionContinuation(config, checkpoint) {
   if (!checkpoint.ordinary || !current.ordinary) reject('existing_herdr_session_requires_handoff')
 }
 
-// Official capture re-run against the same config. A journal written by an older
-// program may lack the checkpoint because that program consumed it at start and
-// never recorded a new one; the official files are still the authority. The
-// derived value is verified by the same function as a recorded one, so it cannot
-// stand in for a changed session, root or agent-bearing history.
+// A missing checkpoint is recomputed from the official files and verified.
 export async function sessionCheckpoint(config, state) {
   const recorded = state?.sessionContinuation
   if (recorded) { await verifySessionContinuation(config, recorded); return recorded }

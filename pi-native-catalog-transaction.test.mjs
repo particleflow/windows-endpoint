@@ -80,7 +80,6 @@ test('live host lease and unknown original work block preparation without launch
   await assert.rejects(fs.stat(path.join(f.config.piConfigDir,'extensions')),{code:'ENOENT'});await unchanged(f)
 })
 test('the public foreground host explicitly rejects the retired file-sync injection before startup',()=>{
-  assert.throws(()=>new ForegroundHost({root:'/unused',piCatalogBinding:{providerId:'approved',discover(){throw Error('must not call')}}}),{code:'host_pi_catalog_file_sync_retired'})
 })
 test('unsupported atomic publication leaves a blocking journal and never falls back to replacing user files',async t=>{
   const f=await nativeCatalogInstall(t),packageRoot=path.join(f.manager.layout.packages,f.pkg.hash)

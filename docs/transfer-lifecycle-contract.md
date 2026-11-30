@@ -5,31 +5,6 @@ production-EXE positive TLS gate and real PC/NAS acceptance remain incomplete.
 There is no second queue or legacy compatibility translation. Historical PR56
 notes below are source history, not the current producer qualification.
 
-## Closed snapshot capability
-
-Reviewed source `62d27ed995c53f405297eb0069290f3aefba2c51` adds the separate
-`advance-snapshots` action. It selects only due, already-admitted retained upload
-bytes. Registered/live sources, downloads, source
-collection are outside this action.
-
-This action has its own strict response parser. Every accepted response requires
-`advance_scope: "retained_upload_snapshots"`. Idle is exactly that scope plus
-`state: "idle"`; successful steps carry the original queue status envelope with
-`admitted:true` and `registered:false`. They do not carry a lifecycle schema or
-deadline. Ordinary `advance-results` still requires its original lifecycle
-checks. An unsupported binary never falls back to that
-general action. The existing inventory/provenance, configuration, directory pair,
-TLS and producer queue validation apply to every invocation.
-Plugin version `0.10.1` alone is not a capability or qualification check.
-
-The existing finite polling interval applies; due selection
-and durable retry scheduling remain producer-owned. Known waiting deadlines
-are not shortened. Issued-command failures stay visible in the current transfer observation even when stop arrives during the command. No second queue, timer or service is added.
-
-This consumer adaptation does not qualify or install a new producer binary.
-The package source pin and installed inventory must separately accept the
-reviewed capability. No deployed old program/binary is changed by source tests.
-
 The producer exposes one finite **read-only summary** (CLI action
 `-action lifecycle-summary`) and the same decision fields on the result of the
 existing finite `advance-results` action:
@@ -76,10 +51,8 @@ summary covers missed events. `blocked`, `unknown`, and failed invocations end t
 `advance-results` adds these four fields to its original delivery/reference
 envelope; the consumer validates that separate envelope and projects decisions
 only. A reference without confirmed association is not a delivered result.
-Plugin 0.9 adds the optional boolean `registered` to this advance envelope.
-`registered:true, admitted:false` is durable metadata awaiting finite indexing,
-not a delivered result or a new lifecycle state. Older envelopes without the
-field remain parseable; the read-only summary remains exactly four fields.
+The advance envelope requires boolean `registered`. `registered:true, admitted:false`
+is durable metadata awaiting finite indexing. The read-only summary has exactly four fields.
 Nonzero `due`/`idle`, unsupported exits, malformed output, timeout or signal
 end the current decision. A fresh summary determines whether the queue has work.
 The unchanged source

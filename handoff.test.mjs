@@ -8,7 +8,8 @@ import { fork, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { StateStore } from './lifecycle.mjs'
 import { handoffPayload } from './handoff.mjs'
-import { deploymentReferences } from './deployment.mjs'
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
+import { readSessionHistory } from './session-diagnostics.mjs'
 
 const endpoint = fileURLToPath(new URL('./endpoint.mjs', import.meta.url))
 const worker = fileURLToPath(new URL('./test-support/handoff-journal.mjs', import.meta.url))
@@ -23,11 +24,12 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const directory = path.join(root, 'data/endpoint'), identity = randomUUID()
   await fs.mkdir(directory, { recursive: true }); await fs.mkdir(path.join(root, 'config'))
-  const config = deploymentReferences(root, { manifestSha256: 'a'.repeat(64), nasOrigin: 'https://nas.example.test', deviceId: identity, runtimeId: randomUUID(), instanceId: 'fixture', session: 'default' })
+  const { config: base } = await nativeInstalledFixture(t)
+  const config = { ...base, deviceId: identity, runtimeId: identity, instanceId: 'fixture' }
   await fs.writeFile(path.join(root, 'config/endpoint.json'), JSON.stringify(config))
   const payload = { schema: 1, request_id: randomUUID(),
     host: { run_id: randomUUID(), root_sha256: hash(root), program_sha256: '1'.repeat(64), configuration_sha256: hash(JSON.stringify(config)) },
-    native: { device_id: identity, runtime_id: config.runtimeId, instance_id: 'fixture', session: 'default', herdr_pid: 123, herdr_generation: '123:456', connector_pid: 789, connector_nonce: randomUUID() },
+    native: { device_id: identity, runtime_id: config.runtimeId, instance_id: config.instanceId, session: config.session, herdr_pid: 123, herdr_generation: '123:456', connector_pid: 789, connector_nonce: randomUUID() },
     gate: { connection_id: randomUUID(), device_id: identity, instance_id: 'fixture', request_id: randomUUID(), revision: '9007199254740993123', paused: true, scope: 'owner_connection_instance' },
     operations: [0, 1].map(() => ({ operation_id: randomUUID(), revision: '9007199254740993124', reconciliation_sha256: '2'.repeat(64) })) }
   const store = new StateStore(directory, identity), state = await store.load()
@@ -208,4 +210,38 @@ test('existing null or scalar journal is unknown evidence, never an empty first 
     await assert.rejects(f.store.save(f.state), { code: 'lifecycle_state_mismatch' })
     assert.equal(await fs.readFile(f.store.file, 'utf8'), raw)
   }
+})
+
+test('saved unknown acknowledgement, large revisions, Pi history and receipt bytes remain readable without execution', async t => {
+  const f = await nativeInstalledFixture(t), root = path.join(f.base, 'historical-host'), directory = path.join(root, 'data/endpoint')
+  await fs.mkdir(directory, { recursive: true }); await f.write(path.join(root, 'config/endpoint.json'), JSON.stringify(f.config))
+  const snapshot = path.join(f.config.herdrConfigRoot, 'sessions', f.config.session, 'session.json')
+  await f.write(snapshot, JSON.stringify({ version: 3, workspaces: [{ id: 'original-workspace', tabs: [{ panes: { original: {
+    cwd: f.config.sourceRoot, agent_session: { source: 'herdr:pi', agent: 'pi', kind: 'path', value: 'original-session.jsonl' },
+  } } }] }] }))
+  const receipt = path.join(f.config.sourceRoot, '.memoh-computer/attempts/original/receipt.json')
+  const piHistory = path.join(f.config.sourceRoot, '.memoh-computer/sessions/original/session.jsonl')
+  await f.write(receipt, '{"operation_id":"original","state":"unknown","revision":"9007199254740993124","RootHash":"ORIGINAL","HostBinding":"ORIGINAL"}\n')
+  await f.write(piHistory, '{"id":"original-session","provider":"magpie"}\n')
+  const payload = { schema: 1, request_id: randomUUID(),
+    host: { run_id: randomUUID(), root_sha256: 'a'.repeat(64), program_sha256: 'b'.repeat(64), configuration_sha256: 'c'.repeat(64) },
+    native: { device_id: f.config.deviceId, runtime_id: f.config.runtimeId, instance_id: f.config.instanceId, session: f.config.session,
+      herdr_pid: 123, herdr_generation: '123:456', connector_pid: 789, connector_nonce: randomUUID() },
+    gate: { connection_id: randomUUID(), device_id: f.config.deviceId, instance_id: f.config.instanceId, request_id: randomUUID(), revision: '9007199254740993123', paused: true, scope: 'owner_connection_instance' },
+    operations: [{ operation_id: randomUUID(), revision: '9007199254740993124', reconciliation_sha256: 'd'.repeat(64) }] }
+  const store = new StateStore(directory, f.config.deviceId), recorded = await store.recordHandoff(payload)
+  await store.markHandoffUnknown(recorded.request_id, recorded.payload_sha256)
+  const files = [store.file, receipt, piHistory, snapshot], before = await Promise.all(files.map(file => fs.readFile(file)))
+  const saved = await new StateStore(directory, f.config.deviceId).load()
+  assert.equal(saved.handoff.state, 'outcome_unknown')
+  assert.equal(saved.handoff.payload.operations[0].revision, '9007199254740993124')
+  const result = spawnSync(process.execPath, [path.resolve('endpoint.mjs'), 'host', 'handoff-status', '--root', root, '--request-id', payload.request_id], { encoding: 'utf8', timeout: 10000 })
+  assert.equal(result.status, 0, result.stderr)
+  const observed = JSON.parse(result.stdout)
+  assert.equal(observed.state, 'outcome_unknown'); assert.equal(observed.stop_authority, false)
+  assert.equal(observed.automatic_retry, false); assert.equal(observed.business_dispatched_by_ack, false)
+  const history = await readSessionHistory(f.config)
+  assert.equal(history.state, 'history_present'); assert.equal(history.piSessionReferences, 1)
+  assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file))), before)
+  assert.equal(f.calls.length, 0)
 })

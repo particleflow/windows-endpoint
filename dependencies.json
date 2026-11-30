@@ -14,14 +14,6 @@
       "revision": "5bd900d88c80d95f5b145397e45bbeea398b8165",
       "entry": "herdr/herdr.exe"
     },
-    "connector": {
-      "version": "0.2.0",
-      "source": "https://github.com/Xuanwo/agenvo",
-      "revision": "a89415e557c415faf5626354f8e87233eb69d877",
-      "entry": "node_modules/@agenvo/herdr/dist/cli.js",
-      "package": "node_modules/@agenvo/herdr/package.json",
-      "name": "@agenvo/herdr"
-    },
     "pi": {
       "version": "1.2.0",
       "source": "https://github.com/earendil-works/pi",
@@ -45,17 +37,10 @@
     "transfer": {
       "version": "0.10.1",
       "source": "https://github.com/particleflow/Memoh",
-      "revision": "d28434e231621efe340342c81102fdb36ca89041",
+      "revision": "6efead1657cf038f521f07e9590b70fdad78e882",
       "entry": "transfer/transferqueue.exe"
     }
   },
-  "requiredFiles": [
-    "git/cmd/git.exe",
-    "node_modules/.bin/pi",
-    "node_modules/.bin/pi.cmd",
-    "transfer/herdr-plugin.toml",
-    "transfer/SHA256SUMS.json"
-  ],
   "installationSources": {
     "node": {
       "source": "https://nodejs.org/en/download",

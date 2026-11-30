@@ -133,9 +133,7 @@ ledger and unknown outcomes remain authoritative; lifecycle never redispatches.
 The unit suite covers ownership, order, coalescing, authentication,
 unknown states, shutdown/backoff, data preservation and retired execution denial.
 The actual fixed-source Windows native Runtime/Herdr fixture and standalone
-Herdr/Pi checks remain in CI. The prior Agenvo crash/relay/reference scenarios
-are withdrawn; their earlier results are historical evidence, not this head's
-qualification. Native packaged transfer upload/authentication/TLS acceptance is
+Herdr/Pi checks remain in CI. Native packaged transfer upload/authentication/TLS acceptance is
 an explicit failing gate. No current Windows, production NAS or physical-power
 loss success is inferred from source inspection or Linux fixtures.
 

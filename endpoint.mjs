@@ -7,11 +7,8 @@ import { fileURLToPath } from 'node:url'
 // Delivery coordination only. No Agent, task scheduler, transfer loop or server.
 const here = path.dirname(fileURLToPath(import.meta.url))
 export const catalog = JSON.parse(await fs.readFile(path.join(here, 'dependencies.json'), 'utf8'))
-const hashPattern = /^[a-f0-9]{64}$/
 const idPattern = /^[a-zA-Z0-9_-]{1,64}$/
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
-const pathFields = ['bundleRoot', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'agenvoConfigDir', 'piConfigDir', 'transferConfigDir', 'transferStateDir']
-const configFields = ['schema', ...pathFields, 'manifestSha256', 'nasOrigin', 'deviceId', 'instanceId', 'runtimeId', 'session']
 
 export class EndpointError extends Error {
   constructor(code) { super(code); this.code = code }
@@ -40,10 +37,6 @@ function absolute(value, workspace = false) {
   const unc = process.platform === 'win32' && workspace && isWindowsUNCWorkspacePath(value)
   requireThat(typeof value === 'string' && path.isAbsolute(value) && (value === path.normalize(value) || unc) && !/[\x00-\x1f]/.test(value), 'absolute_clean_path_required')
   if (process.platform === 'win32') requireThat(/^[a-z]:\\/i.test(value) && !value.slice(2).includes(':') || unc, 'local_drive_required')
-  return value
-}
-function relative(value) {
-  requireThat(typeof value === 'string' && value.length <= 240 && value.split('/').every(p => /^[^<>:"\\|?*\x00-\x1f]+$/.test(p) && !/^\.+$/.test(p) && !/[. ]$/.test(p) && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(p)), 'unsafe_package_path')
   return value
 }
 async function regular(file) {
@@ -86,172 +79,87 @@ function validateAPIBase(value) {
   const port = parts[1].match(/:(\d+)$/)
   requireThat(!port || (Number(port[1]) >= 1 && Number(port[1]) <= 65535), code)
   const prefix = parts[2] || ''
-  requireThat(!prefix.includes('//') && prefix.split('/').every(segment => /^[A-Za-z0-9._~-]*$/.test(segment) && segment !== '.' && segment !== '..'), code)
+  requireThat(!prefix.includes('//') && !prefix.endsWith('/') && prefix.split('/').every(segment => /^[A-Za-z0-9._~-]*$/.test(segment) && segment !== '.' && segment !== '..'), code)
   let url
   try { url = new URL(value) } catch { throw new EndpointError(code) }
   requireThat(url.hostname && !url.username && !url.password && !url.hostname.endsWith('.invalid'), code)
 }
 
 export function isNativeRuntimeConfig(config) { return config?.schema === 3 }
-// Historical configurations remain decodable; they never authorize execution.
 export function requireNativeRuntime(config) {
-  requireThat(isNativeRuntimeConfig(config), 'legacy_execution_retired')
+  requireThat(isNativeRuntimeConfig(config), 'config_version_unsupported')
 }
 export function connectorPackageRoot(config) {
-  return config.programs.connectorPackage ?? (isNativeRuntimeConfig(config) ? path.dirname(path.dirname(path.join(here, catalog.nativeRuntime.entry))) : undefined)
+  return config.programs.connectorPackage ?? path.dirname(path.dirname(path.join(here, catalog.nativeRuntime.entry)))
 }
 export function componentRoots(config) {
-  return ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', ...(!isNativeRuntimeConfig(config) ? ['agenvoConfigDir'] : []), 'piConfigDir'].map(key => config[key])
+  return ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir'].map(key => config[key])
 }
 export function connectorConfigReference(config) {
-  return isNativeRuntimeConfig(config) ? config.connector.enrollmentFile : path.join(config.agenvoConfigDir, 'config.json')
+  return config.connector.enrollmentFile
 }
 export function installationReferences(config) {
-  if (config.schema === 1) return pathFields.map(key => config[key])
-  return [...componentRoots(config), ...Object.values(config.programs), ...(config.transfer ? [config.transfer.pluginRoot] : []), ...(isNativeRuntimeConfig(config) ? [connectorConfigReference(config),
-    ...(Object.hasOwn(config, 'transferConfigDir') ? [transferLocations(config).config, transferLocations(config).state] : [])] : [])]
+  return [...componentRoots(config), ...Object.values(config.programs), connectorConfigReference(config),
+    ...(config.transfer ? [config.transfer.pluginRoot,
+      ...(Object.hasOwn(config, 'transferConfigDir') ? [config.transferConfigDir, config.transferStateDir] : [])] : [])]
 }
 
 export function validateConfig(config) {
-  if ([2, 3].includes(config?.schema)) {
-    const native = isNativeRuntimeConfig(config)
-    const roots = ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', ...(!native ? ['agenvoConfigDir'] : []), 'piConfigDir']
-    keys(config, ['schema', 'programs', ...roots, 'deviceId', 'runtimeId', 'instanceId', 'session', ...(native ? ['connector'] : [])], ['transfer', ...(native ? ['transferConfigDir', 'transferStateDir'] : [])])
-    if (native) {
-      keys(config.connector, ['kind', 'enrollmentFile'])
-      requireThat(config.connector.kind === 'memoh-runtime', 'connector_kind_unsupported')
-      absolute(config.connector.enrollmentFile)
-    }
-    // Legacy metadata may omit the Herdr path; no live instance resolution occurs.
-    // Native mode requires one explicit official installation reference.
-    keys(config.programs, ['node', 'piPackage', 'piBin', 'gitRoot', ...(native ? ['herdr'] : ['connectorPackage'])], native ? ['connectorPackage'] : ['herdr'])
-    for (const key of roots) absolute(config[key], key === 'sourceRoot')
-    for (const value of Object.values(config.programs)) absolute(value)
-    requireThat(uuidPattern.test(config.deviceId) && uuidPattern.test(config.runtimeId) && idPattern.test(config.instanceId) && idPattern.test(config.session) && config.session !== 'default', 'dedicated_session_required')
-    if (native) requireThat(config.deviceId === config.runtimeId, 'native_runtime_identity_mismatch')
-    requireThat(path.basename(config.herdrConfigRoot) === 'herdr' && path.basename(config.herdrStateRoot) === 'herdr', 'herdr_root_name_required')
-    const programs = programPaths(config)
-    const programEntries = [ ['node', path.dirname(programs.node)], ...(programs.herdr ? [['herdr', path.dirname(programs.herdr)]] : []), ['piPackage', config.programs.piPackage], ['piBin', config.programs.piBin], ['gitRoot', config.programs.gitRoot], ['connector', connectorPackageRoot(config)] ]
-    const programRoots = programEntries.map(([, location]) => location)
-    for (const key of roots) for (const [role, location] of programEntries) {
-      const relative = path.relative(config.piConfigDir, location)
-      const existingPiWithinProfile = native && key === 'piConfigDir' &&
-        ['piPackage', 'piBin'].includes(role) && relative !== '' &&
-        !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
-      requireThat(existingPiWithinProfile || !overlaps(config[key], location), 'data_program_overlap')
-    }
-    if (native) {
-      for (const location of [...roots.map(k => config[k]), ...programRoots]) requireThat(!overlaps(config.connector.enrollmentFile, location), 'connector_enrollment_overlap')
-    }
-    for (let i = 0; i < roots.length; i++) for (let j = i + 1; j < roots.length; j++) requireThat(!overlaps(config[roots[i]], config[roots[j]]), 'component_data_overlap')
-    if (config.transfer !== undefined) {
-      keys(config.transfer, ['pluginRoot', 'nasOrigin'])
-      absolute(config.transfer.pluginRoot)
-      validateAPIBase(config.transfer.nasOrigin)
-      for (const root of roots.map(k => config[k])) requireThat(!overlaps(root, config.transfer.pluginRoot), 'data_program_overlap')
-      if (native) requireThat(!overlaps(config.connector.enrollmentFile, config.transfer.pluginRoot), 'connector_enrollment_overlap')
-    }
-    if (native && ['transferConfigDir', 'transferStateDir'].some(key => Object.hasOwn(config, key))) {
-      const locations = transferLocations(config)
-      for (const [directory, ownRoot] of [[locations.config, 'herdrConfigRoot'], [locations.state, 'herdrStateRoot']]) {
-        absolute(directory)
-        for (const program of [...programRoots, locations.root]) requireThat(!overlaps(directory, program), 'data_program_overlap')
-        requireThat(!overlaps(directory, config.connector.enrollmentFile), 'connector_enrollment_overlap')
-        for (const key of roots) {
-          if (key === ownRoot) {
-            // Existing plugin subdirectories may remain under their Herdr root;
-            // never select the entire root or an ancestor containing sessions.
-            const relative = path.relative(config[key], directory)
-            const child = relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
-            requireThat(!overlaps(directory, config[key]) || child, 'component_data_overlap')
-          } else requireThat(!overlaps(directory, config[key]), 'component_data_overlap')
-        }
-      }
-      requireThat(!overlaps(locations.config, locations.state), 'component_data_overlap')
-    }
-    return config
-  }
-  keys(config, configFields)
-  requireThat(config.schema === 1, 'config_version_unsupported')
-  for (const field of pathFields) absolute(config[field])
-  requireThat(hashPattern.test(config.manifestSha256), 'trusted_manifest_hash_required')
-  validateAPIBase(config.nasOrigin)
-  requireThat(uuidPattern.test(config.deviceId) && uuidPattern.test(config.runtimeId) && idPattern.test(config.instanceId) && idPattern.test(config.session), 'existing_identity_required')
+  requireNativeRuntime(config)
+  const roots = ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir']
+  keys(config, ['schema', 'programs', ...roots, 'deviceId', 'runtimeId', 'instanceId', 'session', 'connector'], ['transfer', 'transferConfigDir', 'transferStateDir'])
+  keys(config.connector, ['kind', 'enrollmentFile'])
+  requireThat(config.connector.kind === 'memoh-runtime', 'connector_kind_unsupported')
+  absolute(config.connector.enrollmentFile)
+  keys(config.programs, ['node', 'piPackage', 'piBin', 'gitRoot', 'herdr'], ['connectorPackage'])
+  for (const key of roots) absolute(config[key], key === 'sourceRoot')
+  for (const value of Object.values(config.programs)) absolute(value)
+  requireThat(uuidPattern.test(config.deviceId) && uuidPattern.test(config.runtimeId) && idPattern.test(config.instanceId) && idPattern.test(config.session) && config.session !== 'default', 'dedicated_session_required')
+  requireThat(config.deviceId === config.runtimeId, 'native_runtime_identity_mismatch')
   requireThat(path.basename(config.herdrConfigRoot) === 'herdr' && path.basename(config.herdrStateRoot) === 'herdr', 'herdr_root_name_required')
-  requireThat(samePath(config.transferConfigDir, path.join(config.herdrConfigRoot, 'plugins/config/memoh.delivery')), 'herdr_plugin_config_mismatch')
-  requireThat(samePath(config.transferStateDir, path.join(config.herdrStateRoot, 'plugins/memoh.delivery')), 'herdr_plugin_state_mismatch')
-  for (const field of pathFields.filter(f => !['sourceRoot', 'bundleRoot'].includes(f))) {
-    requireThat(!overlaps(config.sourceRoot, config[field]) && !overlaps(config.bundleRoot, config[field]), 'data_package_overlap')
+  const programs = programPaths(config)
+  const programEntries = [ ['node', path.dirname(programs.node)], ['herdr', path.dirname(programs.herdr)], ['piPackage', config.programs.piPackage], ['piBin', config.programs.piBin], ['gitRoot', config.programs.gitRoot], ['connector', connectorPackageRoot(config)] ]
+  const programRoots = programEntries.map(([, location]) => location)
+  for (const key of roots) for (const [role, location] of programEntries) {
+    const relative = path.relative(config.piConfigDir, location)
+    const existingPiWithinProfile = key === 'piConfigDir' &&
+      ['piPackage', 'piBin'].includes(role) && relative !== '' &&
+      !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
+    requireThat(existingPiWithinProfile || !overlaps(config[key], location), 'data_program_overlap')
   }
-  requireThat(!overlaps(config.sourceRoot, config.bundleRoot) && !overlaps(config.transferConfigDir, config.transferStateDir), 'data_package_overlap')
+  for (const location of [...roots.map(k => config[k]), ...programRoots]) requireThat(!overlaps(config.connector.enrollmentFile, location), 'connector_enrollment_overlap')
+  for (let i = 0; i < roots.length; i++) for (let j = i + 1; j < roots.length; j++) requireThat(!overlaps(config[roots[i]], config[roots[j]]), 'component_data_overlap')
+  if (config.transfer !== undefined) {
+    keys(config.transfer, ['pluginRoot', 'nasOrigin'])
+    absolute(config.transfer.pluginRoot)
+    validateAPIBase(config.transfer.nasOrigin)
+    for (const root of roots.map(k => config[k])) requireThat(!overlaps(root, config.transfer.pluginRoot), 'data_program_overlap')
+    requireThat(!overlaps(config.connector.enrollmentFile, config.transfer.pluginRoot), 'connector_enrollment_overlap')
+  }
+  if (['transferConfigDir', 'transferStateDir'].some(key => Object.hasOwn(config, key))) {
+    const locations = transferLocations(config)
+    for (const [directory, ownRoot] of [[locations.config, 'herdrConfigRoot'], [locations.state, 'herdrStateRoot']]) {
+      absolute(directory)
+      for (const program of [...programRoots, locations.root]) requireThat(!overlaps(directory, program), 'data_program_overlap')
+      requireThat(!overlaps(directory, config.connector.enrollmentFile), 'connector_enrollment_overlap')
+      for (const key of roots) {
+        if (key === ownRoot) {
+          // Existing plugin subdirectories may remain under their Herdr root;
+          // never select the entire root or an ancestor containing sessions.
+          const relative = path.relative(config[key], directory)
+          const child = relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
+          requireThat(!overlaps(directory, config[key]) || child, 'component_data_overlap')
+        } else requireThat(!overlaps(directory, config[key]), 'component_data_overlap')
+      }
+    }
+    requireThat(!overlaps(locations.config, locations.state), 'component_data_overlap')
+  }
   return config
-}
-
-async function walk(root, rel = '') {
-  const result = []
-  for (const item of await fs.readdir(path.join(root, rel), { withFileTypes: true })) {
-    const name = rel ? `${rel}/${item.name}` : item.name
-    relative(name)
-    requireThat(!item.isSymbolicLink(), 'reparse_point_rejected')
-    if (item.isDirectory()) result.push(...await walk(root, name))
-    else { await regular(path.join(root, name)); result.push(name) }
-  }
-  return result
-}
-
-export async function verifyBundle(root, expectedHash) {
-  absolute(root)
-  await canonical(root)
-  requireThat(hashPattern.test(expectedHash), 'trusted_manifest_hash_required')
-  const manifestFile = path.join(root, 'bundle.json')
-  await regular(manifestFile)
-  requireThat(await digest(manifestFile) === expectedHash, 'manifest_hash_mismatch')
-  const manifest = await readJSON(manifestFile, Infinity)
-  keys(manifest, ['schema', 'platform', 'components', 'files'], ['qualification'])
-  requireThat(manifest.schema === 1 && manifest.platform === catalog.platform, 'bundle_contract_unsupported')
-  keys(manifest.components, Object.keys(catalog.components))
-  for (const [id, spec] of Object.entries(catalog.components)) {
-    const component = manifest.components[id]
-    keys(component, ['version', 'source', 'revision', 'entry'])
-    requireThat(component.source === spec.source && component.entry === spec.entry, 'component_source_mismatch')
-    requireThat(typeof component.version === 'string' && /^\d+\.\d+\.\d+(?:\.windows\.\d+)?$/.test(component.version), 'exact_version_required')
-    requireThat(typeof component.revision === 'string' && /^(?:[a-f0-9]{40}|v\d+\.\d+\.\d+(?:\.windows\.\d+)?)$/.test(component.revision), 'exact_revision_required')
-    requireThat((spec.version === null || component.version === spec.version) && (spec.revision === null || component.revision === spec.revision), 'component_version_mismatch')
-  }
-  requireThat(Array.isArray(manifest.files) && manifest.files.length > 0, 'inventory_limit')
-  const seen = new Set()
-  for (const file of manifest.files) {
-    keys(file, ['path', 'size', 'sha256'])
-    relative(file.path)
-    requireThat(file.path.toLowerCase() !== 'bundle.json' && !seen.has(file.path.toLowerCase()), 'duplicate_inventory_path')
-    seen.add(file.path.toLowerCase())
-    requireThat(Number.isSafeInteger(file.size) && file.size >= 0 && hashPattern.test(file.sha256), 'invalid_inventory_entry')
-  }
-  const needed = [...Object.values(catalog.components).flatMap(c => [c.entry, ...(c.package ? [c.package] : [])]), ...catalog.requiredFiles]
-  requireThat(needed.every(f => seen.has(f.toLowerCase())), 'component_missing')
-  const actual = (await walk(root)).filter(f => f !== 'bundle.json').sort()
-  requireThat(JSON.stringify(actual) === JSON.stringify(manifest.files.map(f => f.path).sort()), 'inventory_mismatch')
-  for (const file of manifest.files) {
-    const full = path.join(root, file.path)
-    await canonical(full)
-    requireThat((await regular(full)).size === file.size && await digest(full) === file.sha256, 'payload_hash_mismatch')
-  }
-  for (const spec of Object.values(catalog.components).filter(c => c.package)) {
-    const pkg = await readJSON(path.join(root, spec.package))
-    requireThat(pkg.name === spec.name && pkg.version === spec.version, 'npm_package_mismatch')
-  }
-  const transfer = await readJSON(path.join(root, 'transfer/SHA256SUMS.json'))
-  requireThat(transfer.source_commit === manifest.components.transfer.revision && transfer.arch === 'amd64', 'transfer_provenance_mismatch')
-  for (const name of ['transferqueue.exe', 'herdr-plugin.toml']) {
-    const proof = transfer.files?.find(f => f.name === name)
-    requireThat(proof?.sha256 === manifest.files.find(f => f.path === `transfer/${name}`)?.sha256, 'transfer_provenance_mismatch')
-  }
-  return { manifest, totalBytes: manifest.files.reduce((sum, file) => sum + file.size, 0) }
 }
 
 export async function configure(from, to, root, { browseSourceRoot = false, chooseDirectory, packageReferences = null } = {}) {
   let input = await readJSON(from)
-  requireNativeRuntime(input) // Refuse retired writes before picker, paths or output.
+  requireNativeRuntime(input)
   if (browseSourceRoot) {
     const originalInput = JSON.stringify(input)
     const { pickDirectory } = await import('./directory-selection.mjs')
@@ -296,13 +204,9 @@ export async function configure(from, to, root, { browseSourceRoot = false, choo
 }
 
 export function programPaths(config) {
-  if ([2, 3].includes(config.schema)) {
-    const p = config.programs
-    return { node: p.node, herdr: p.herdr, pi: path.join(p.piPackage, 'dist/bundle/cli.js'), connector: path.join(connectorPackageRoot(config), isNativeRuntimeConfig(config) ? 'dist/cli.mjs' : 'dist/cli.js'),
-      git: path.join(p.gitRoot, 'bin/bash.exe'), piBin: p.piBin, gitRoot: p.gitRoot }
-  }
-  const entry = id => path.join(config.bundleRoot, catalog.components[id].entry)
-  return { node: entry('node'), herdr: entry('herdr'), pi: entry('pi'), connector: entry('connector'), git: entry('git'), piBin: path.join(config.bundleRoot, 'node_modules/.bin'), gitRoot: path.join(config.bundleRoot, 'git') }
+  const p = config.programs
+  return { node: p.node, herdr: p.herdr, pi: path.join(p.piPackage, 'dist/bundle/cli.js'), connector: path.join(connectorPackageRoot(config), 'dist/cli.mjs'),
+    git: path.join(p.gitRoot, 'bin/bash.exe'), piBin: p.piBin, gitRoot: p.gitRoot }
 }
 export function managedEnvironment(config, inherited = process.env) {
   const env = { ...inherited }
@@ -324,15 +228,12 @@ export function managedEnvironment(config, inherited = process.env) {
 // Shared reference checks only. The producer remains responsible for native
 // storage permissions, authorization and queue integrity; never repair ACLs here.
 export function transferLocations(config) {
-  if ([2, 3].includes(config.schema)) {
-    requireThat(config.transfer, 'transfer_reference_required')
-    const explicit = isNativeRuntimeConfig(config) && ['transferConfigDir', 'transferStateDir'].some(key => Object.hasOwn(config, key))
-    if (explicit) requireThat(['transferConfigDir', 'transferStateDir'].every(key => Object.hasOwn(config, key)), 'transfer_directory_pair_required')
-    return { root: config.transfer.pluginRoot,
-      config: explicit ? config.transferConfigDir : path.join(config.herdrConfigRoot, 'plugins/config/memoh.delivery'),
-      state: explicit ? config.transferStateDir : path.join(config.herdrStateRoot, 'plugins/memoh.delivery'), origin: config.transfer.nasOrigin }
-  }
-  return { root: path.join(config.bundleRoot, 'transfer'), config: config.transferConfigDir, state: config.transferStateDir, origin: config.nasOrigin }
+  requireThat(config.transfer, 'transfer_reference_required')
+  const explicit = ['transferConfigDir', 'transferStateDir'].some(key => Object.hasOwn(config, key))
+  if (explicit) requireThat(['transferConfigDir', 'transferStateDir'].every(key => Object.hasOwn(config, key)), 'transfer_directory_pair_required')
+  return { root: config.transfer.pluginRoot,
+    config: explicit ? config.transferConfigDir : path.join(config.herdrConfigRoot, 'plugins/config/memoh.delivery'),
+    state: explicit ? config.transferStateDir : path.join(config.herdrStateRoot, 'plugins/memoh.delivery'), origin: config.transfer.nasOrigin }
 }
 export async function validateTransferConfiguration(config) {
   validateConfig(config)
@@ -442,17 +343,13 @@ export async function main(args) {
     requireThat(options['--browse-source-root'] === undefined || options['--browse-source-root'] === 'native', 'invalid_arguments')
     return configure(options['--from'], options['--config'], options['--root'], { browseSourceRoot: options['--browse-source-root'] === 'native' })
   }
-  if (command === 'stage') throw new EndpointError('legacy_execution_retired')
   requireThat(['doctor', 'plan'].includes(command), 'unknown_command')
   keys(options, ['--config'], command === 'doctor' ? ['--target'] : [])
   const config = validateConfig(await readJSON(options['--config']))
-  if ([2, 3].includes(config.schema) && command === 'doctor') {
+  if (command === 'doctor') {
     const { installedDoctor } = await import('./installed.mjs')
     return installedDoctor(config, options['--target'] ? await readJSON(options['--target']) : null)
   }
-  requireThat(!options['--target'], 'existing_installation_config_required')
-  if (command === 'doctor') return doctor(config)
-  requireNativeRuntime(config)
   const { inspectInstalled } = await import('./installed.mjs')
   return launchPlan((await inspectInstalled(config)).config)
 }

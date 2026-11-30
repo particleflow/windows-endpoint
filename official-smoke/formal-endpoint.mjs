@@ -14,8 +14,8 @@ import {completedTests} from './producer-fixtures.mjs'
 
 const hash=raw=>createHash('sha256').update(raw).digest('hex')
 const need=(ok,code)=>{if(!ok)throw Error(code)}
-// Pinned producer cmd/transferqueue/cli_path_test.go, canonical LF bytes.
-export const endpointFixtureSha256='12a6639a5e7bca620d3f82ab08b17e958a252702ce86548bdf5d7a95939e7ff3'
+// Pinned producer cmd/transferqueue/cli_path_test.go, 13214 bytes with LF endings.
+export const endpointFixtureSha256='9552fc09e6a6fd25c5f79614387950da9067fd2c4e5009ba703b1703ca77a10f'
 export const endpointFixtureTest='TestCLIPathPhysicalEndpointEXERestart'
 const anchor='cmd := exec.CommandContext(t.Context(), bin, "-test.run=^TestCLIPathChild$") //nolint:gosec // Current test executable, fixed arguments; no shell.'
 const replacement='cmd := exec.CommandContext(t.Context(), os.Getenv("ENDPOINT_RECEIPT_EXE"), "-action", action, "-delivery", id) //nolint:gosec // Verified production EXE; synthetic original task only.\n\t\t_ = bin'
@@ -75,7 +75,7 @@ export async function verifyFormalEndpoint(candidate,summaryFile,source,go){
   const summary=JSON.parse(await boundedRead(summaryFile,65536))
   const {manifest}=await verifyCandidate(candidate,summary.manifest_sha256)
   need(summary.source_commit===manifest.source_commit&&summary.producer_commit===manifest.producer_commit,'formal_endpoint_summary_mismatch')
-  need(manifest.producer_commit==='d28434e231621efe340342c81102fdb36ca89041'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
+  need(manifest.producer_commit==='6efead1657cf038f521f07e9590b70fdad78e882'&&manifest.producer_commit===catalog.components.transfer.revision,'formal_endpoint_producer_mismatch')
   await validateDirectory(source)
   const run=promisify(execFile)
   const ref=await run('git',['-C',source,'rev-parse','HEAD'],{encoding:'utf8',timeout:15000,windowsHide:true,shell:false})

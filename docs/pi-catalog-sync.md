@@ -9,12 +9,7 @@ copy or inference is added.
 
 Current product preparation/startup follows
 [native catalog wiring](pi-native-catalog-product-wiring.md). The selected
-profile must be explicitly prepared while stopped. A normal host or selected
-program rejects a non-null retired file-sync binding before discovery/startup.
-No filesystem compare-and-swap catalog writer or polling lifecycle is shipped.
-An existing `.pi-models-pending.json` is retained as opaque unknown history and
-blocks native catalog preparation/enablement; it is never parsed, cleared,
-restored or treated as permission to retry a write.
+profile must be explicitly prepared while stopped.
 
 The former replacement writer, lifecycle and their positive fixtures were
 removed after caller verification. Their actual inherited-ACE failures and

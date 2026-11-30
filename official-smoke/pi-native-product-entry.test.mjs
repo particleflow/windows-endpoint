@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { createHash,randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { nativeCatalogPackage,nativeCatalogResources,nativeCatalogSettingsKey,prepareNativePiCatalogProfile,nativePiCatalogHostOptions } from '../pi-native-catalog-profile.mjs'
+import { nativeCatalogPackage,nativeCatalogResources,prepareNativePiCatalogReference,nativePiCatalogHostOptions } from '../pi-native-catalog-profile.mjs'
 
 const piPackage=process.env.PI_NATIVE_FIXTURE_PACKAGE
 test('normal official Pi JSON argv loads the selected profile resource, diagnoses failure, and drains exit', {skip:!piPackage,timeout:30000},async t=>{
@@ -44,10 +44,13 @@ while(true){try{await fs.access(${JSON.stringify(release)});break}catch{await de
   const modelsRaw='\uFEFF'+JSON.stringify({providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'$UNSET_PRODUCT_FIXTURE',models:[{id:'selected',name:'Keep user selection',contextWindow:4096,maxTokens:512,reasoning:false,input:['text']}],modelOverrides:{selected:{maxTokens:333}}}}})
   const authRaw=JSON.stringify({'fixture-provider':{type:'api_key',key:'synthetic-product-key'}})
   await fs.writeFile(path.join(profileDir,'models.json'),modelsRaw);await fs.writeFile(path.join(profileDir,'auth.json'),authRaw)
-  const plan=await prepareNativePiCatalogProfile({profileDir,packageRoot,manifest,settingsRaw:oldSettingsRaw,modelsRaw,providerId:'fixture-provider',intervalMs:1000})
-  await fs.writeFile(plan.settingsPath,plan.settingsAfter) // synthetic stopped profile transaction
+  const plan=await prepareNativePiCatalogReference({profileDir,packageRoot,manifest,settingsRaw:oldSettingsRaw,modelsRaw,providerId:'fixture-provider',intervalMs:1000})
+  const settingsPath=path.join(profileDir,'settings.json')
+  await fs.writeFile(settingsPath,oldSettingsRaw)
+  await fs.mkdir(path.dirname(plan.file))
+  await fs.writeFile(plan.file,plan.bytes) // synthetic stopped profile transaction
   const options=await nativePiCatalogHostOptions({config:{piConfigDir:profileDir},packageRoot,manifest,requestedProviderId:'fixture-provider'})
-  assert.equal(options.piCatalogBinding,null);assert.equal(options.piCatalogMode,'native')
+  assert.equal(options.piCatalogMode,'native')
   const children=[]
   t.after(async()=>{for(const p of children)if(p.child.exitCode===null){p.child.kill('SIGKILL');await p.done}})
   function launch(){
@@ -75,22 +78,15 @@ while(true){try{await fs.access(${JSON.stringify(release)});break}catch{await de
   const events=first.out().trim().split('\n').map(JSON.parse)
   assert.ok(events.some(v=>v.type==='session'&&v.id===observed.session))
   const afterExit=gets;await delay(1100);assert.equal(gets,afterExit)
-  assert.equal(await fs.readFile(plan.settingsPath,'utf8'),plan.settingsAfter)
+  assert.equal(await fs.readFile(settingsPath,'utf8'),oldSettingsRaw)
   assert.equal(await fs.readFile(path.join(profileDir,'models.json'),'utf8'),modelsRaw)
   assert.equal(await fs.readFile(path.join(profileDir,'auth.json'),'utf8'),authRaw)
-  // Broken enablement is diagnosed without a directory/inference call or any
-  // self-repair of the user's profile; the ordinary task process remains usable.
-  const broken=JSON.parse(plan.settingsAfter);broken[nativeCatalogSettingsKey].providerId='missing-provider'
-  await fs.writeFile(plan.settingsPath,JSON.stringify(broken));await fs.rm(audit)
-  const second=launch();assert.deepEqual(await second.done,{code:0,signal:null})
-  assert.match(second.err(),/windows_endpoint_pi_catalog: configuration_required/);assert.equal(gets,afterExit)
-  assert.deepEqual((await readAudit()).models,['selected'])
   // Existing configurations with no opt-in remain valid and load their own
   // extension list through exactly the same normal JSON command.
-  await fs.writeFile(plan.settingsPath,oldSettingsRaw);await fs.rm(audit)
+  await fs.unlink(plan.file);await fs.rm(audit)
   assert.equal((await nativePiCatalogHostOptions({config:{piConfigDir:profileDir},packageRoot,manifest})).piCatalogMode,'disabled')
   const third=launch();assert.deepEqual(await third.done,{code:0,signal:null})
   assert.doesNotMatch(third.err(),/windows_endpoint_pi_catalog/);assert.equal(gets,afterExit)
   assert.deepEqual((await readAudit()).models,['selected']);assert.equal(inference,0)
-  console.log(JSON.stringify({officialPi:'1.4.0',normalJsonProfileLoad:true,existingUserExtensionPreserved:true,legacyFileBinding:null,selectedModelUnchanged:true,modelsJsonUnchanged:true,exitCancels:true,configurationFailureDiagnosed:true,oldProfileCompatible:true,inferenceRequests:inference}))
+  console.log(JSON.stringify({officialPi:'1.4.0',normalJsonProfileLoad:true,existingUserExtensionPreserved:true,legacyFileBinding:null,selectedModelUnchanged:true,modelsJsonUnchanged:true,exitCancels:true,oldProfileCompatible:true,inferenceRequests:inference}))
 })

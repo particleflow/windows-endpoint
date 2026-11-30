@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { validateConfig, validateDirectory, isNativeRuntimeConfig, isWindowsUNCWorkspacePath, requireNativeRuntime, samePath } from './endpoint.mjs'
 import { DeploymentTransactions, DeploymentError, deploymentLayout, hostReferenceLayout, readDeploymentState } from './deployment.mjs'
+import { lifecycleSnapshot } from './lifecycle.mjs'
 import { boundedRead } from './session-diagnostics.mjs'
 import { captureSessionContinuation, verifySessionContinuation, sessionCheckpoint } from './session-continuation.mjs'
 import { validateRuntimeRequest } from './runtime.mjs'
@@ -206,10 +207,7 @@ export async function commitProfileSwitch({ root, requestId, rollback = false },
     await validateDirectory(newConfig.piConfigDir)
     const newContinuation = await captureSessionContinuation(newConfig)
     demand(newContinuation.ordinary && newContinuation.configuration === oldCheckpoint.configuration && newContinuation.snapshot === oldCheckpoint.snapshot, 'deployment_profile_switch_evidence_changed')
-    const newState = { ...oldState, sessionContinuation: newContinuation }
-    // Previous infrastructure proof belongs to the old config. Its exact bytes
-    // remain in the immutable archive; it cannot authorize the new generation.
-    delete newState.infrastructureRecovery
+    const newState = lifecycleSnapshot({ ...oldState, sessionContinuation: newContinuation })
     const newConfigRaw = JSON.stringify(newConfig, null, 2) + '\n', newStateRaw = JSON.stringify(newState) + '\n'
     const statusFile = path.join(manager.lifecycleDirectory, 'host-status.json')
     const statusRaw = await boundedRead(statusFile, 32768), status = JSON.parse(statusRaw)
@@ -658,8 +656,7 @@ export async function recoverHostTransactions(manager) {
   return failure
 }
 
-export async function runSelectedProgram(root, { input = process.stdin, output = process.stdout, requestedPiCatalogProvider=null, piCatalogBinding=null } = {}) {
-  demand(piCatalogBinding===null,'deployment_pi_catalog_file_sync_retired')
+export async function runSelectedProgram(root, { input = process.stdin, output = process.stdout, requestedPiCatalogProvider=null } = {}) {
   let manager, recoveryError
   try { manager = await programDeployment(root) }
   catch (error) { recoveryError = error }
@@ -726,14 +723,6 @@ export async function programDeploymentMain(args) {
   if (action === 'rollback-profile') return commitProfileSwitch({ root, requestId: options['--request-id'], rollback: true })
   if(action==='prepare-pi-catalog')return prepareNativePiCatalog({root,requestId:options['--request-id'],providerId:options['--provider'],intervalMs:options['--interval-ms']===undefined?60000:Number(options['--interval-ms'])})
   if (action === 'run') return { hostExitCode: await runSelectedProgram(root,{requestedPiCatalogProvider:options['--pi-catalog-provider']??null}) }
-  if (action === 'status') {
-    const config = validateConfig(JSON.parse(await boundedRead(path.join(deploymentLayout(root).config, 'endpoint.json'), 65536)))
-    if (!isNativeRuntimeConfig(config)) {
-      const state = await readDeploymentState(deploymentLayout(root), config.deviceId)
-      return { state: 'retired-history-only', selected: state.current, previous: state.previous, pending: state.pending,
-        ownedPackages: state.packages.map(p => p.hash), executionPermitted: false, evidence: 'saved_deployment_journal_only' }
-    }
-  }
   const manager = await programDeployment(root, { prepare: action === 'install' })
   if (action === 'status') return describe(await manager.inventory())
   if (action === 'recover') return describe(await manager.recover(), manager.retained)

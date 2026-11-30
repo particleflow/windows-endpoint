@@ -8,9 +8,9 @@ export class RuntimeError extends LifecycleError {
 }
 const requireRuntime = (ok, code) => { if (!ok) throw new RuntimeError(code) }
 export function validateRuntimeRequest(value, config) {
-  requireRuntime(isNativeRuntimeConfig(config), 'legacy_execution_retired')
+  requireRuntime(isNativeRuntimeConfig(config), 'config_version_unsupported')
   requireRuntime(value && typeof value === 'object' && ['mode','schema','transfer'].every(key => Object.hasOwn(value,key)) &&
-    Object.keys(value).every(key => ['mode','schema','transfer','restartPolicy'].includes(key)) && value.schema === 2 && value.mode === 'existing-installations' && ['disabled', 'existing-queue'].includes(value.transfer), 'runtime_request_invalid')
+    Object.keys(value).every(key => ['mode','schema','transfer'].includes(key)) && value.schema === 2 && value.mode === 'existing-installations' && ['disabled', 'existing-queue'].includes(value.transfer), 'runtime_request_invalid')
   requireRuntime(value.transfer !== 'existing-queue' || config.transfer, 'transfer_reference_required')
   return Object.freeze({ schema: value.schema, mode: value.mode, transfer: value.transfer })
 }

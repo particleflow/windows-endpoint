@@ -1,12 +1,7 @@
 # Explicit native foreground component review
 
 The foreground host executes only schema 3 references to the existing official
-Memoh Runtime, Herdr and Pi. Schema 1/2 configuration remains decodable so old
-identities and saved evidence can be read. It cannot authorize a launch: explicit
-runtime requests, NativeDriver commands/start/recovery and launch plans return
-`legacy_execution_retired` before any legacy component execution. The old
-inventory-bound `explicit-review` request and stale-lock recovery are removed.
-Do not edit an old schema number to force it through native enrollment.
+Memoh Runtime, Herdr and Pi.
 
 Use the [native candidate instructions](../packaging/README.md) and an existing
 native Runtime enrollment, official installation references and approved Magpie
@@ -42,18 +37,15 @@ observations cannot authenticate the NAS or prove a delivered file.
 
 ## Current verification boundary
 
-`agenvo-retirement.test.mjs` checks both retired schemas, refusal before private
-reference resolution, no component start/lease creation, original unknown
-acknowledgement and receipt/Pi-history preservation, large decimal revisions and
-an actual owned native IPC child. These are synthetic isolated tests, not PC/NAS
+`handoff.test.mjs` checks unknown acknowledgements, large decimal revisions and
+receipt/Pi-history preservation. `native-connector.test.mjs` checks an owned native
+IPC child. These are synthetic isolated tests, not PC/NAS
 acceptance. Existing native connector, lifecycle, setup and handoff suites retain
 their original ownership and no-replay checks.
 
 Windows CI retains the actual fixed-source native Runtime/Herdr fixture, the
 standalone official Herdr/Pi/Node/Git checks, producer tests and synthetic Pi
-workload. Old Agenvo lifecycle/reference/transfer-host scenarios are withdrawn;
-their historical results cannot qualify this branch. A separate failing gate
-requires replacement native packaged transfer upload/authentication/TLS
+workload. A separate failing gate requires native packaged transfer upload/authentication/TLS
 acceptance. The native fixture's real EXE empty queue does not replace that gate.
 The original positive-TLS gate was an unconditional throw after the recorded
 CurrentUser root import rejection; it has been removed. No new import, trust
@@ -65,10 +57,8 @@ coverage; it is not proof of a new-head Windows run. `ready:false`,
 `transferAutomaticRecovery:false`, production TLS/authentication, active task
 update/rollback, pending-tool recovery and physical power-loss gaps remain.
 
-Original saved configuration, StateStore schema 1/2, handoff observations,
-continuation bindings and session snapshot readers keep their old field spelling
-and hash order. An unresolved acknowledgement remains `outcome_unknown`, never a
-stop/retry permit. These retained readers do not restore old provider execution.
+The lifecycle journal retains its current ordinary and handoff forms. An
+unresolved acknowledgement remains `outcome_unknown` and grants no stop or retry authority.
 Use the original operation locator for historical exports and receipts. A missing receipt leaves export completion unknown. The existing readers preserve the recorded identity and can report historical evidence without running the old writer.
 
 ## Withdrawn endpoint budget setup

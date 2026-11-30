@@ -16,11 +16,11 @@ export function testNames(output, prefix) {
   return names
 }
 
-const nativeTestPrefix = 'Test(WindowsNative|WindowsConfigurationAcceptsInheritedUserAccess|LegacyHistoryFrameRoundTripAndRecovery)'
+const nativeTestPrefix = 'Test(WindowsNative|WindowsConfigurationAcceptsInheritedUserAccess)'
 
 export function fixturePlan(native, cli) {
   testNames(native.join('\n'), nativeTestPrefix); testNames(cli.join('\n'), 'TestCLIPath')
-  const bucket = 'TestWindowsNativePublicationBucketBudget', journal = ['TestWindowsNativeActiveJournal', 'TestLegacyHistoryFrameRoundTripAndRecovery']
+  const bucket = 'TestWindowsNativePublicationBucketBudget', journal = ['TestWindowsNativeActiveJournal']
   const groups = [
     { name: 'native-core', binary: 'transferqueue.test.exe', tests: native.filter(n => !n.startsWith('TestWindowsNativePublication') && !journal.includes(n)) },
     { name: 'native-active-journal', binary: 'transferqueue.test.exe', tests: native.filter(n => journal.includes(n)) },
@@ -51,13 +51,10 @@ const taskAPIBaseTests = ['TestTaskAPIBaseLengthBoundary', 'TestTaskAPIBaseBound
 export const networkTests = ['TestHostNetworkPolicyKeepsOriginalQueueIdentity', 'TestHostNetworkPolicyValidation', 'TestHostNetworkPolicyRejectsProxyConflict', 'TestConfiguredQueueAdvancesAfterConfigurationEdit']
 export const downloadTests = ['TestDownloadMetadataDoesNotReservePayloadOrBacklog', 'TestDownloadDiskPressureRetainsCheckpointAndWorkerBound', 'TestDownloadDiskPressureKeepsUnknownAssociation']
 export const cliDownloadTests = ['TestCLIDefaultDownloadDoesNotCapSourceSize']
-export const publicationMigrationTests = ['TestPublicationMetadataMigrationPreservesCompleteHistory']
-export const budgetTests = ['TestHostBudgetConfiguration', 'TestBudgetMigrationPreservesIdentityAndUnknown', 'TestBudgetMigrationRejectsBusyMismatchAndCapacity', 'TestBudgetMigrationResumesIncompleteAdmission', 'TestBudgetMigrationProcessCrashAndTornTail']
+export const budgetTests = ['TestHostBudgetConfiguration']
 export const cliBudgetTests = ['TestCLIBudgetConfigurationAndOldQueueRecovery']
 export const registrationTests = ['TestRegisteredProcessExitBeforeAcknowledgement', 'TestRegisteredSourceRestartAndMissingChanges', 'TestRegisteredSourceResumesReceiptWithoutSnapshot', 'TestRegisteredSourceBlockProofRejectsUndetectedChange', 'TestProducerUploadsAndCommitsWithSelectionToken']
 export const cliRegistrationTests = ['TestProducerAdmissionPendingCanResumeSameDelivery']
-export const snapshotTests = ['TestSnapshotProducerOnlyAdvancesRetainedPrivateBytes', 'TestSnapshotProducerRejectsExplicitRegisteredAndIndexedJobs', 'TestSnapshotProducerMissingPrivateBytesFailsBeforeNetwork', 'TestSnapshotProducerRetainsAuthorizationAndTLSGuards']
-export const cliSnapshotTests = ['TestCLISnapshotScopeNeverActivatesRegisteredInput']
 export function completedTaskAPIBaseCases(output) {
   completedTests(output, taskAPIBaseTests)
   const expected = [
@@ -135,13 +132,10 @@ export async function verifyFixtures(root, sourceRoot) {
     [binary, networkTests, '^Test(HostNetwork|ConfiguredQueueAdvancesAfterConfigurationEdit$)', 'producerNetworkContract'],
     [binary, downloadTests, '^TestDownload(Metadata|DiskPressure)', 'producerDownloadContract'],
     [cliBinary, cliDownloadTests, '^TestCLIDefaultDownload', 'producerDownloadContract'],
-    [binary, publicationMigrationTests, '^TestPublicationMetadataMigrationPreservesCompleteHistory$', 'producerPublicationMigrationContract'],
-    [binary, budgetTests, '^Test(HostBudget|BudgetMigration)', 'producerBudgetContract'],
+    [binary, budgetTests, '^TestHostBudget', 'producerBudgetContract'],
     [cliBinary, cliBudgetTests, '^TestCLIBudget', 'producerBudgetContract'],
     [binary, registrationTests, '^Test(Registered|ProducerUploadsAndCommitsWithSelectionToken$)', 'producerRegistrationContract'],
     [cliBinary, cliRegistrationTests, '^TestProducerAdmissionPending', 'producerRegistrationContract'],
-    [binary, snapshotTests, '^TestSnapshotProducer', 'producerSnapshotContract'],
-    [cliBinary, cliSnapshotTests, '^TestCLISnapshotScope', 'producerSnapshotContract'],
   ]) {
     const inventory = testNames(await execute(file, [`-test.list=${selector}`], remaining(30000)), 'Test')
     requireFixture(sameSet(inventory, names), `${contractName}_inventory_changed`)

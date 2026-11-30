@@ -35,11 +35,10 @@ export async function readSessionHistory(config) {
   catch (error) { result.state = error.code === 'ENOENT' ? 'absent' : reason(error); if (result.state === 'absent') result.startup = 'no_saved_history'; return result }
   let value
   try { value = JSON.parse(raw) } catch { result.state = 'invalid_json'; return result }
-  const version = object(value) && !Object.hasOwn(value, 'version') ? 0 : value?.version
-  if (!object(value) || !Number.isSafeInteger(version) || version < 0 || !Array.isArray(value.workspaces)) { result.state = 'unrecognized_structure'; return result }
+  const version = value?.version
+  if (!object(value) || !Number.isSafeInteger(version) || version < 3 || !Array.isArray(value.workspaces)) { result.state = 'unrecognized_structure'; return result }
   result.version = version; result.workspaceCount = value.workspaces.length
   if (version > 3) { result.state = 'newer_format'; return result }
-  if (version < 3) { result.state = 'legacy_requires_native_validation'; return result }
   result.state = value.workspaces.length ? 'history_present' : 'empty_current_format'
   // Diagnostic reads may inspect larger real layouts; retain the existing
   // runtime's 64-KiB empty-snapshot admission boundary.

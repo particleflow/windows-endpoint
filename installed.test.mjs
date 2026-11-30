@@ -9,8 +9,7 @@ import { validateRuntimeRequest, createExplicitRuntime } from './runtime.mjs'
 import { NativeDriver, LifecycleError, leaseKeys } from './lifecycle.mjs'
 import { transferCommand, NativeTransferDriver } from './transfer-lifecycle.mjs'
 import { captureSessionContinuation, verifySessionContinuation } from './session-continuation.mjs'
-import { installedFixture, nativeInstalledFixture } from './test-support/installed-fixture.mjs'
-import { deploymentReferences } from './deployment.mjs'
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 
 test('native Pi profile may contain its existing official Pi installation without changing other overlap rules', async t => {
   const f = await nativeInstalledFixture(t)
@@ -54,19 +53,6 @@ test('native declarations require one registered Runtime UUID without rewriting 
   assert.equal(JSON.stringify(mismatch), raw)
 })
 
-test('legacy schema1 and schema2 retain their distinct device and Runtime declarations', async t => {
-  const f = await installedFixture(t)
-  assert.notEqual(f.config.deviceId, f.config.runtimeId)
-  assert.equal(validateConfig(f.config), f.config)
-  const legacy = deploymentReferences(path.join(f.base, 'legacy-host'), {
-    manifestSha256: 'a'.repeat(64), nasOrigin: 'https://nas.example.test',
-    deviceId: f.config.deviceId, runtimeId: f.config.runtimeId, instanceId: f.config.instanceId, session: f.config.session,
-  })
-  assert.equal(legacy.schema, 1)
-  assert.equal(legacy.deviceId, f.config.deviceId); assert.equal(legacy.runtimeId, f.config.runtimeId)
-  assert.equal(validateConfig(legacy), legacy)
-})
-
 test('native Runtime references retain official programs and external state without reading enrollment or copying configuration', async t => {
   const f = await nativeInstalledFixture(t), original = JSON.stringify(f.config)
   const protectedFiles = [f.config.connector.enrollmentFile, path.join(f.config.piConfigDir, 'auth.json'), path.join(f.config.herdrConfigRoot, 'config.toml')]
@@ -99,7 +85,6 @@ test('native preflight requires a safe existing enrollment', async t => {
   await fs.rm(file)
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'connector_authentication_required' })
   for (const invalid of [
-    { ...f.config, agenvoConfigDir: path.join(f.base, 'legacy') },
     { ...f.config, connector: { ...f.config.connector, kind: 'unknown' } },
     { ...f.config, connector: { ...f.config.connector, enrollmentFile: path.join(f.config.sourceRoot, 'runtime.json') } },
     { ...f.config, connector: { ...f.config.connector, enrollmentFile: path.join(path.dirname(f.p.node), 'runtime.json') } },
@@ -144,7 +129,7 @@ test('native mode follows only official current selection on each fresh check', 
 test('native Runtime package and foreground protocol must match before being considered locally verified', async t => {
   const f = await nativeInstalledFixture(t)
   await assert.rejects(inspectInstalled(f.config, (file, args, env) => args[0] === f.p.connector && args[1] === 'run' ? '--config' : f.run(file, args, env)), { code: 'installation_connector_protocol_invalid' })
-  await f.write(path.join(f.config.programs.connectorPackage, 'package.json'), JSON.stringify({ name: '@agenvo/herdr', version: '0.22.0' }))
+  await f.write(path.join(f.config.programs.connectorPackage, 'package.json'), JSON.stringify({ name: 'fixture-wrong-package', version: '0.22.0' }))
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'installation_package_mismatch' })
 })
 
@@ -316,8 +301,8 @@ test('reference activation is explicit and transfer cannot be enabled through an
   assert.equal(runtime.transfer, null); assert.equal(runtime.driver.children.size, 0)
 })
 
-async function installedTransferFixture(t, native = true) {
-  const f = await (native ? nativeInstalledFixture(t) : installedFixture(t))
+async function installedTransferFixture(t) {
+  const f = await nativeInstalledFixture(t)
   f.config.transfer = { pluginRoot: path.join(f.base, 'existing-delivery-plugin'), nasOrigin: 'https://nas.example.test' }
   const locations = transferLocations(f.config)
   for (const directory of [locations.root, locations.config, locations.state]) await fs.mkdir(directory, { recursive: true })
@@ -337,20 +322,17 @@ async function installedTransferFixture(t, native = true) {
   return { ...f, locations, proof, proofFile, registry, registryFile }
 }
 test('native connector configuration retains original transfer roots, raw API binding and existing queue bytes', async t => {
-  const f = await installedTransferFixture(t, true)
+  const f = await installedTransferFixture(t)
   const journal = path.join(f.locations.state, 'original-queue-evidence')
   await fs.writeFile(journal, 'ORIGINAL TASK RECEIPT OFFSET')
   const files = [journal, path.join(f.locations.config, 'transfer.json'), f.registryFile]
   const before = await Promise.all(files.map(file => fs.readFile(file)))
-  const legacy = { ...f.config, schema: 2, agenvoConfigDir: path.join(f.base, 'configuration/agenvo') }
-  delete legacy.connector
-  assert.deepEqual(transferLocations(f.config), transferLocations(legacy))
   assert.equal((await inspectInstalledTransfer(f.config)).source, catalog.components.transfer.revision)
   assert.equal(transferEnvironment(f.config).HERDR_PLUGIN_STATE_DIR, f.locations.state)
   assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file))), before)
 })
 test('native direct-CLI directory pair is optional and default references remain identical', async t => {
-  const f = await installedTransferFixture(t, true), original = JSON.stringify(f.config)
+  const f = await installedTransferFixture(t), original = JSON.stringify(f.config)
   const explicit = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
   validateConfig(explicit)
   assert.deepEqual(transferLocations(explicit), f.locations)
@@ -358,12 +340,10 @@ test('native direct-CLI directory pair is optional and default references remain
   assert.ok(installationReferences(explicit).includes(f.locations.config))
   assert.ok(installationReferences(explicit).includes(f.locations.state))
   assert.equal(JSON.stringify(f.config), original)
-  const legacy = await installedTransferFixture(t, false)
-  assert.throws(() => validateConfig({ ...legacy.config, transferConfigDir: legacy.locations.config, transferStateDir: legacy.locations.state }), { code: 'unknown_or_missing_field' })
 })
 
 test('native direct-CLI directory pair rejects partial, unbound, overlapping and component-crossing locations', async t => {
-  const f = await installedTransferFixture(t, true)
+  const f = await installedTransferFixture(t)
   const valid = { ...f.config, transferConfigDir: path.join(f.base, 'native-file-config'), transferStateDir: path.join(f.base, 'native-file-state') }
   validateConfig(valid)
   for (const omitted of ['transferConfigDir', 'transferStateDir']) {
@@ -384,7 +364,7 @@ test('native direct-CLI directory pair rejects partial, unbound, overlapping and
 })
 
 test('native direct-CLI driver fixes one explicit directory pair and accepts the selected configuration without falling back to the old queue', async t => {
-  const f = await installedTransferFixture(t, true), oldQueue = path.join(f.locations.state, 'retained-original-queue')
+  const f = await installedTransferFixture(t), oldQueue = path.join(f.locations.state, 'retained-original-queue')
   await fs.writeFile(oldQueue, 'OLD TASK RECEIPT OFFSET')
   const oldFiles = [oldQueue, path.join(f.locations.config, 'transfer.json'), f.registryFile]
   const before = await Promise.all(oldFiles.map(file => fs.readFile(file)))
@@ -404,11 +384,8 @@ test('native direct-CLI driver fixes one explicit directory pair and accepts the
   assert.equal(f.calls.length, 0, 'no Agent, producer CLI or Herdr plugin was started')
 })
 
-test('native direct-CLI directory pair joins continuation identity while absent-pair checkpoint bytes stay compatible', async t => {
-  const f = await installedTransferFixture(t, true), checkpoint = await captureSessionContinuation(f.config)
-  const oldKeys = ['deviceId', 'runtimeId', 'instanceId', 'session', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'agenvoConfigDir', 'piConfigDir']
-  const prePairContract = [...oldKeys.map(key => f.config[key]), f.config.transfer, f.config.connector.kind, f.config.connector.enrollmentFile]
-  assert.equal(checkpoint.binding, createHash('sha256').update(JSON.stringify(prePairContract)).digest('hex'))
+test('native direct-CLI directory pair joins continuation identity', async t => {
+  const f = await installedTransferFixture(t), checkpoint = await captureSessionContinuation(f.config)
   await verifySessionContinuation(f.config, checkpoint)
   const selected = { ...f.config, transferConfigDir: path.join(f.base, 'native-file-config'), transferStateDir: path.join(f.base, 'native-file-state') }
   validateConfig(selected)
@@ -422,7 +399,7 @@ test('native direct-CLI directory pair joins continuation identity while absent-
   assert.deepEqual(await captureSessionContinuation(f.config), checkpoint)
 })
 test('native direct-CLI hook gate rejects an enabled old registration without changing its bytes', async t => {
-  const f = await installedTransferFixture(t, true)
+  const f = await installedTransferFixture(t)
   const config = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
   const before = await fs.readFile(f.registryFile)
   await assert.rejects(inspectInstalledTransfer(config), { code: 'runtime_legacy_plugin_must_be_disabled' })
@@ -431,7 +408,7 @@ test('native direct-CLI hook gate rejects an enabled old registration without ch
 })
 
 test('native direct-CLI hook gate accepts disabled old paths while independently checking selected producer inventory', async t => {
-  const f = await installedTransferFixture(t, true)
+  const f = await installedTransferFixture(t)
   const config = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
   const disabled = [{ ...f.registry[0], enabled: false, version: 'old-version', plugin_root: path.join(f.base, 'retained-old-plugin'), manifest_path: path.join(f.base, 'retained-old-plugin/herdr-plugin.toml') }]
   const raw = `${JSON.stringify(disabled, null, 3)}\n`
@@ -447,7 +424,7 @@ test('native direct-CLI hook gate accepts disabled old paths while independently
 })
 
 test('native direct-CLI accepts absent registration and rejects re-enabled legacy hooks', async t => {
-  const f = await installedTransferFixture(t, true)
+  const f = await installedTransferFixture(t)
   const config = { ...f.config, transferConfigDir: f.locations.config, transferStateDir: f.locations.state }
   await fs.unlink(f.registryFile)
   assert.equal((await inspectInstalledTransfer(config)).source, catalog.components.transfer.revision)
@@ -466,7 +443,7 @@ test('default native transfer references require their original enabled matching
   }
 })
 test('native doctor separates locally checked original transfer references from the unverified native file principal mapping', async t => {
-  const f = await installedTransferFixture(t, true), journal = path.join(f.locations.state, 'original-queue-evidence')
+  const f = await installedTransferFixture(t), journal = path.join(f.locations.state, 'original-queue-evidence')
   await fs.writeFile(journal, 'ORIGINAL TASK RECEIPT OFFSET')
   const files = [journal, path.join(f.locations.config, 'transfer.json'), f.registryFile, f.config.connector.enrollmentFile]
   const before = await Promise.all(files.map(file => fs.readFile(file)))

@@ -47,7 +47,7 @@ head `906f021ca9488a41911b41648a184ae2c3c7b2d6`:
 The cause was unknown at migration. Earlier green runs do not validate this
 checkpoint. Diagnostic/fix commits must remain separate from the migration,
 preserve the restore assertion and default official Agent restore behavior, and
-report their own Windows CI evidence. Official Herdr/Pi/Agenvo source is not patched.
+report their own Windows CI evidence. Official Herdr and Pi source is not patched.
 
 No full installer, real Agent pending-tool, automatic transfer, update/rollback,
 real UI, capacity or physical power-loss acceptance is established by these tests.
@@ -61,7 +61,7 @@ redistributed by this repository. See [scope and limits](explicit-runtime.md).
 
 `test-support/api-base-v3.json` is the byte-identical shared syntax-vector file
 from Memoh `internal/transferclient/testdata/api-base-v3.json` at the current
-producer pin `d28434e231621efe340342c81102fdb36ca89041`, under the retained
+producer pin `6efead1657cf038f521f07e9590b70fdad78e882`, under the retained
 AGPL-3.0 license. Only those 38 data vectors are imported; no Go implementation
 is copied. With `memoh.file-api-base.v3`, HTTP and HTTPS are accepted for every
 host: there is no private-network or loopback classification and no `.invalid`
@@ -76,15 +76,14 @@ At that API-base migration checkpoint, compared with `4c880e07`, the build closu
 changed only `internal/transferclient/api_base.go`, `api_base_test.go`,
 `client.go` and that vector file. CLI JSON/actions, queue and publication code,
 `deliverymeta`, raw-byte `HostBinding`, plugin 0.7.0, module dependencies and the
-seven-payload build script were unchanged at that checkpoint. The Agenvo catalog entry remains only for
-historical bundle-manifest decoding, without an installation or staging adapter.
+seven-payload build script were unchanged at that checkpoint.
 Previously ambiguous direct-CLI API bases now fail validation; no configuration
 bytes, queue identities or stored records are normalized or migrated. A source
 pin update alone does not establish a safe live component upgrade or production
 qualification.
 
-The current retained-snapshot candidate instead selects producer
-`d28434e231621efe340342c81102fdb36ca89041`, with additional producer/CLI changes.
+The current candidate selects producer
+`6efead1657cf038f521f07e9590b70fdad78e882`, with additional producer/CLI changes.
 The historical four-file closure above does not describe that source. Its exact
 strict-TLS build, Windows executable inventory and new upstream Go/CLI cases
 require qualification for the current pin. The [qualification record](evidence/closed-snapshot-producer-qualification.md) documents prior packaging runs.

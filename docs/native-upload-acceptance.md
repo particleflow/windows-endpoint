@@ -7,7 +7,7 @@ the evidence checks and bounded driver; they are not positive TLS acceptance.
 
 ## Recorded candidates
 
-The current producer pin is `d28434e231621efe340342c81102fdb36ca89041`.
+The current producer pin is `6efead1657cf038f521f07e9590b70fdad78e882`.
 The earlier recorded runs used published producer
 `15f40f94b5e369be1fe63c355205cc3ff3c943c4`. Those runs used their respective candidate summary manifest hashes.
 The prior already-built candidate remains recorded separately, from source
@@ -84,10 +84,8 @@ archive and manifest hashes, byte count and entry count were recomputed and
 matched after retrieval; all eight package-smoke checks passed. Entry by entry
 against the `46261326471` candidate, 111 of 112 entries are byte-identical;
 only `candidate.json` differs, and only in its `source_commit` field. The
-positive trusted-TLS assertion remains unverified: the manifest still records
-`positive_production_tls: unverified`, which is not part of the packaging
-workflow and is to be verified on the target PC against the real server
-before deployment.
+candidate manifest still records `positive_production_tls: unverified`; the
+packaging workflow does not perform that assertion.
 
 The thirteenth packaging run,
 [46305103861](https://github.com/particleflow/windows-endpoint/actions/runs/46305103861),
@@ -124,10 +122,36 @@ one `deploy update`: when `transfer.pluginRoot` points to a package registered
 in the inventory, `update` redirects it to the new package, and the upgrade
 transaction is removed.
 
-The candidate manifest still records `positive_production_tls: unverified`,
-which is not part of the packaging workflow. The target PC's upload channel is
-HTTP, so that item is to be verified on the target PC as connection and token
-acceptance, against the real server before deployment.
+The candidate manifest still records `positive_production_tls: unverified`;
+the packaging workflow does not perform that assertion.
+
+Run
+[46316503152](https://github.com/particleflow/windows-endpoint/actions/runs/46316503152)
+was manually dispatched on branch `package/endpoint-20261129` (2026-11-30,
+06:12:45 to 06:22:26 Beijing time) and built endpoint commit
+`2fb8f64f5a605f423b4e001677bdef9304e5242d`, whose tree equals integration
+branch `feat/ci-contract-sync` at commit
+`cb4b32d6e911d91cf7319953063f63a884566e20`, with the same producer source
+`d28434e231621efe340342c81102fdb36ca89041`. All four jobs succeeded:
+`Official Windows dependencies in isolated roots`, `delivery (windows-2025)`,
+`delivery (ubuntu-latest)` and `Explicit Windows host with source-built
+transfer CLI`.
+
+Its artifact `windows-endpoint-review-2fb8f64f5a60-win32-x64.zip` is 23,441,524
+bytes with 108 entries and SHA-256
+`573c2f24498e5f1bc67734708e4d8f2f9ce4c0421b04accb2db446c1312e61a9`;
+`candidate.json` SHA-256 is
+`f54e23abb4439a047d26bd7648e448271f837a43d031713f257c8d6d1f8a3f5e`. The archive
+has one fewer entry than the fifteenth candidate because `host-recovery.ps1`
+was removed. `transfer/transferqueue.exe` SHA-256 is
+`05a54ed1b323abca741d86913fdac201f10a3e8bcd34a8ab65c63fcd889bc7f8`, the same as
+run `46309608148`. All eight package-smoke checks passed. Before package
+replacement, recovery evidence now comes only from the host's own Herdr pipe,
+and machine-wide process enumeration and classification were removed along
+with `host-recovery.ps1`, the classifier and the start-time lookback.
+
+The candidate manifest still records `positive_production_tls: unverified`;
+the packaging workflow does not perform that assertion.
 
 The d25 source and its b2 candidate remain historical evidence for receipt
 export. The current pin retains those CLI/receipt/recovery sources and the

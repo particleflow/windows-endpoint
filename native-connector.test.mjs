@@ -1,3 +1,7 @@
+import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
+import { NativeDriver } from './lifecycle.mjs'
+import { createExplicitRuntime, validateRuntimeRequest } from './runtime.mjs'
+import { launchPlan } from './endpoint.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
@@ -255,4 +259,38 @@ test('known failed spawn releases no imaginary process ownership and does not fa
   assert.equal(c.spawnFailed, true); assert.equal(c.process.pid, undefined); assert.equal(c.exitObserved, false)
   assert.equal(connector.cleanupConfirmed(), true); assert.equal(connector.confirmedExit(), false)
   await connector.stop()
+})
+
+test('native request and owned Runtime bridge remain available without any legacy environment or child', async t => {
+  const request = { schema: 2, mode: 'existing-installations', transfer: 'disabled' }
+  const f = await nativeInstalledFixture(t), config = { ...f.config, programs: { ...f.config.programs, node: process.execPath } }
+  const api = path.join(path.dirname(f.p.connector), 'endpoint-host-api.mjs')
+  await f.write(api, `
+export class RuntimeSession {}
+export const formatCLIError = e => e.message;
+export function runCLI(args) {
+  if (args[0] !== 'run' || args[1] !== '--config' || process.env.AGENVO_CONFIG_DIR !== undefined) throw new Error('invalid native arguments');
+  const timer = setInterval(() => {}, 1000);
+  process.once('SIGTERM', () => { clearInterval(timer); console.log('stopped') });
+  console.log('connected'); return Promise.resolve(0);
+}
+`)
+  const stateDirectory = path.join(f.base, 'native-endpoint')
+  const runtime = await createExplicitRuntime({ config, stateDirectory, request })
+  assert.equal(runtime.driver.children.size, 0); assert.equal(runtime.transfer, null)
+  assert.deepEqual(validateRuntimeRequest(request, config), request)
+  assert.deepEqual(launchPlan(config).commands[1].args, [f.p.connector, 'run', '--config', config.connector.enrollmentFile])
+  const driver = new NativeDriver(config, { inheritedEnvironment: { ...process.env, AGENVO_CONFIG_DIR: 'old-path' } })
+  t.after(async () => {
+    const record = driver.nativeConnector.record
+    if (record && !record.closed) { record.process.kill(); await record.done }
+  })
+  await driver.start('connector'); await driver.waitReady('connector')
+  const pid = driver.nativeConnector.record.process.pid
+  assert.equal(Number.isSafeInteger(pid), true)
+  assert.equal((await driver.connectorStatus()).state, 'online')
+  assert.equal(driver.children.has('connector'), false)
+  await driver.stop('connector')
+  assert.equal(driver.nativeConnector.cleanupConfirmed(), true)
+  assert.equal(driver.nativeConnector.record.process.pid, pid)
 })

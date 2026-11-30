@@ -295,7 +295,6 @@ export async function runForeground({ root, requestedPiCatalogProvider }) {
   const proof = f.a.manifest.files.find(file => file.path === 'host.mjs'); proof.size = Buffer.byteLength(wrapper); proof.sha256 = await digest(entry)
   await fs.writeFile(path.join(f.a.directory, 'candidate.json'), JSON.stringify(f.a.manifest)); f.a.hash = await digest(path.join(f.a.directory, 'candidate.json'))
   await apply(f, f.a)
-  await assert.rejects(runSelectedProgram(f.root, { piCatalogBinding: () => assert.fail('retired writer must not execute') }), {code:'deployment_pi_catalog_file_sync_retired'})
   assert.equal((await programDeploymentMain(['prepare-pi-catalog','--root',f.root,'--request-id',randomUUID(),'--provider','existing-magpie'])).state,'prepared_native_catalog')
   assert.equal(await runSelectedProgram(f.root),0)
   assert.equal((await programDeploymentMain(['run', '--root', f.root, '--pi-catalog-provider', 'existing-magpie'])).hostExitCode, 0)
@@ -600,22 +599,6 @@ test('an unresolved handoff acknowledgement prevents program switching without c
   assert.equal((await apply(f, f.b, 'update')).reason, 'host_handoff_unverified')
   assert.equal((await f.manager.read()).current, f.a.hash)
   assert.deepEqual(await fs.readFile(store.file), before)
-  await preserve(f)
-})
-
-test('native configuration refuses rollback to a recorded Agenvo-only candidate without changing selection or external state', async t => {
-  const f = await fixture(t)
-  await apply(f, f.a); await apply(f, f.b, 'update')
-  // A historical ownership receipt can still name an old candidate. New staging
-  // must refuse it, and reading that receipt must not authorize rollback.
-  const old = await programPackage(path.join(f.base, 'retired candidate'), 'legacy')
-  await fs.cp(old.directory, path.join(f.manager.layout.packages, old.hash), { recursive: true })
-  const state = await f.manager.read()
-  state.packages.push({ hash: old.hash, profile: programProfileHash }); state.previous = old.hash
-  await f.manager.write(state)
-  const before = await fs.readFile(f.manager.file)
-  await assert.rejects(programDeploymentMain(['rollback', '--root', f.root, '--manifest-sha256', old.hash]), { code: 'deployment_native_connector_missing' })
-  assert.deepEqual(await fs.readFile(f.manager.file), before)
   await preserve(f)
 })
 

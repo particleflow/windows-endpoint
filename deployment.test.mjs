@@ -5,7 +5,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { DeploymentTransactions, deploymentReferences } from './deployment.mjs'
+import { DeploymentTransactions } from './deployment.mjs'
 import { verifyCandidate, stageCandidate } from './candidate.mjs'
 import { validateConfig } from './endpoint.mjs'
 import { EndpointLifecycle, acquireLeases, leaseKeys } from './lifecycle.mjs'
@@ -39,18 +39,6 @@ test('offline install, update, rollback and repeated selection preserve config a
   assert.equal((await f.manager.read()).current, f.a.hash)
   assert.equal((await f.manager.select(f.a.hash, 'rollback')).state, 'already_selected')
   assert.equal(await fs.readFile(f.store.file, 'utf8'), lifecycle)
-  await preserved(f)
-})
-
-test('relative template resolves one root without creating identities or writing user configuration', async t => {
-  const f = await deploymentFixture(t)
-  const refs = { manifestSha256: f.a.hash, nasOrigin: 'https://nas.example.test', deviceId: f.config.deviceId, runtimeId: f.config.runtimeId, instanceId: f.config.instanceId, session: f.config.session }
-  const config = deploymentReferences(f.root, refs)
-  assert.equal(config.transferStateDir, path.join(f.root, 'data/herdr/plugins/memoh.delivery'))
-  assert.equal(config.agenvoConfigDir, path.join(f.root, 'config/agenvo'))
-  assert.equal(config.bundleRoot, path.join(f.root, 'packages', f.a.hash))
-  assert.equal(config.deviceId, f.config.deviceId)
-  assert.throws(() => deploymentReferences(f.root, { ...refs, deviceId: 'create-one-for-me' }))
   await preserved(f)
 })
 

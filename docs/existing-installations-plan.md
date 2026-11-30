@@ -32,14 +32,6 @@ or authenticates the NAS. Live session queries use the explicit native Herdr
 reference and validate bounded status/snapshot responses; uncertain protocol,
 marker or program changes cannot establish a server identity.
 
-## Retired configurations are history only
-
-Schema 1/2 remains decodable for original path, identity, manifest, continuation
-and receipt compatibility. `doctor` on either schema returns
-`mode:retired-history-only`, `versions:null` and a blocked
-`legacy_execution_retired` check. It may project the saved Herdr/Pi session
-snapshot through the bounded history reader. It does not read old credentials,
-instance configuration or status.json, query a server or launch an old program.
 
 Direct qualification, transfer qualification and live-session observation APIs
 reject those schemas before resolving private references. The old approved

@@ -51,10 +51,7 @@ also checks that the process uses its bound profile before any directory GET.
 Original settings.json, models.json, auth.json, ACLs and extension files are
 never replaced or rewritten. Endpoint assembly is the separate exception: it
 merges only `defaultProjectTrust` into the managed profile's settings.json and
-keeps every other key. The older settings.extensions/namespaced binding
-from a5ad978 remains readable by startup; preparation refuses to add a second
-loader beside it. The earlier pure settings planner remains available for
-review but is not the ordinary product writer path.
+keeps every other key.
 
 Root index.ts/index.js/package.json entries can change Pi's smart discovery;
 user negative filesystem resource filters can disable auto-discovery. These
@@ -98,10 +95,6 @@ path with a stale binding fails closed and needs an explicit future resource
 migration at a stopped boundary. No existing inherited ACL is converted to
 protected, and the old unsupported_acl restriction is not used to claim success.
 
-The old file-writing catalog lifecycle is absent from host imports/start/tick/
-stop. Nonnull piCatalogBinding injections are explicitly rejected by host and
-selected deployment. The old pure historical module/tests remain only for
-retained evidence; they are not a concurrently running product synchronizer.
 Host status reports only unverified for native discovery because a host is not
 a snapshot of the actual Pi registry. Fixed native stderr statuses and the
 extension's in-process status command provide diagnostics without credentials.
@@ -187,4 +180,3 @@ Official API/source contracts:
 - https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/core/package-manager.ts
 - https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/src/modes/print-mode.ts
 - https://github.com/particleflow/windows-endpoint/blob/49be5cc/program-deployment.mjs#L550
-- https://github.com/particleflow/Memoh/blob/9601ac062a3b65477db8db76bcaa521265ba7ee2/internal/agenvo/pi_batch.go#L149

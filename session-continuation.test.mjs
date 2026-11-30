@@ -35,7 +35,7 @@ test('clean-stop checkpoint follows official program mapping while retaining ori
 })
 test('data identity changes cannot strand old history by pointing the next run at an empty directory', async t => {
   const f = await ordinaryFixture(t), checkpoint = await captureSessionContinuation(f.config)
-  for (const key of ['deviceId', 'runtimeId', 'instanceId', 'session', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'agenvoConfigDir', 'piConfigDir']) {
+  for (const key of ['deviceId', 'runtimeId', 'instanceId', 'session', 'sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir']) {
     await assert.rejects(verifySessionContinuation({ ...f.config, [key]: `${f.config[key]}-other` }, checkpoint), { code: 'session_data_identity_changed' })
   }
   await assert.rejects(verifySessionContinuation({ ...f.config, transfer: { nasOrigin: 'https://different.example.test' } }, checkpoint), { code: 'session_data_identity_changed' })

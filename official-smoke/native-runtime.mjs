@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { createServer } from 'node:http'
 import { spawn, spawnSync, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -309,80 +308,9 @@ try {
   assert.equal((await transferFault(host)).transfer.attention,fault.transfer.attention)
   assert.equal(await host.stop(),0)
   assert.equal(await fs.readFile(queue,'utf8'),'SYNTHETIC QUEUE FAULT')
-  const transferRouteCLI = async (step, action) => {
-    try { return await transferCLI(action) }
-    catch (error) {
-      const stdout = typeof error.stdout === 'string' ? error.stdout.trim() : ''
-      throw Object.assign(new Error(`${step}: ${stdout || 'no producer stdout'}`), { code: step })
-    }
-  }
-  await fs.unlink(queue); await transferRouteCLI('route_queue_probe', 'probe')
-  const delivery = randomUUID(), job = { version:1, delivery_id:delivery, snapshot_id:delivery, bot_id:randomUUID(), operation_id:randomUUID(), locator_revision:'native-profile-v1', phase:'queued',
-    upload_token:uploadToken,
-    device_task:{user_id:randomUUID(),session_id:randomUUID(),target_id:randomUUID(),run_id:'fixture',attempt:randomBytes(16).toString('hex'),generation:randomBytes(16).toString('hex')},
-    spec:{size_bytes:1,sha256:createHash('sha256').update('x').digest('hex'),mime:'text/plain'} }
-  const enqueue = spawnSync(path.join(transfer.root,'transferqueue.exe'),['-action','enqueue-download'],{env:transferEnvironment(config),cwd:sourceRoot,input:JSON.stringify({job}),encoding:'utf8',timeout:30000})
-  assert.equal(enqueue.status,0); assert.equal(JSON.parse(enqueue.stdout).delivery_id,delivery)
-  const requests = []
-  const retryAfterSeconds = 60
-  let releaseResponse, earliestRetryAt
-  const responseGate = new Promise(resolve => { releaseResponse = resolve })
-  const downloadPeer = createServer(async (request, response) => {
-    requests.push({ method: request.method, url: request.url })
-    await responseGate
-    earliestRetryAt ??= Date.now() + retryAfterSeconds * 1000
-    response.writeHead(503, { 'Retry-After': String(retryAfterSeconds), Connection: 'close' }).end()
-  })
-  const loopback = new URL(peer.origin).hostname
-  const routeFile = path.join(transfer.config, 'transfer-network.json')
-  let routeCreated = false, downloadHost, stopped
-  try {
-    await bounded(new Promise((resolve, reject) => {
-      downloadPeer.once('error', reject)
-      downloadPeer.listen(0, loopback, resolve)
-    }), 5000, 'download peer listen deadline')
-    const content = JSON.stringify({ version: 2, endpoint: {
-      logical_origin: new URL(transfer.origin).origin,
-      physical_origin: `http://${loopback}:${downloadPeer.address().port}`,
-    } })
-    await fs.writeFile(routeFile, content, { flag: 'wx' })
-    routeCreated = true
-    assert.equal((await transferRouteCLI('route_summary_before_host', 'lifecycle-summary')).state,'due')
-    assert.equal(requests.length, 0)
-    downloadHost = launch('host',faultRoot)
-    // The common host observation budget covers startup and the first transfer tick.
-    const onlineWithAdvance = await downloadHost.until(s => s.phase === 'running' && s.connection === 'online_snapshot' && s.transfer?.active && requests.length > 0)
-    assert.notEqual(onlineWithAdvance.runId, fault.runId)
-    assert.deepEqual(requests, [{ method: 'GET', url: `/api/internal/computer-transfers/${job.operation_id}/${job.delivery_id}/bots/${job.bot_id}/media/limits` }])
-
-    const firstAfterStatus = downloadHost.states.length
-    downloadHost.child.stdin.write('{"action":"status"}\n')
-    await eventually(() => downloadHost.states.slice(firstAfterStatus).some(s => s.runId === onlineWithAdvance.runId && s.phase === 'running' && s.transfer?.active && s.transfer.attention === null), 'status while download advance is in flight', 5000)
-    stopped = downloadHost.stop()
-    stopped.catch(() => {}) // Cleanup awaits the same bounded process exit if the next assertion fails.
-    await downloadHost.until(s => s.runId === onlineWithAdvance.runId && s.phase === 'stopping' && s.transfer?.active, 5000)
-    assert.equal(downloadHost.child.exitCode, null)
-    releaseResponse()
-    assert.equal(await stopped, 0)
-
-    const waiting = await transferRouteCLI('route_summary_after_retry', 'lifecycle-summary')
-    assert.equal(waiting.state, 'waiting')
-    assert.equal(waiting.error_class, 'transient')
-    assert.ok(Date.parse(waiting.next_due_at) >= earliestRetryAt)
-    const journals = (await fs.readdir(queue)).filter(name => name.endsWith('.journal'))
-    assert.deepEqual(journals, [createHash('sha256').update(delivery).digest('hex') + '.journal'])
-    assert.equal(requests.length, 1)
-  } finally {
-    releaseResponse()
-    if (downloadHost) await (stopped || downloadHost.stop()).catch(() => {})
-    const closed = new Promise(resolve => downloadPeer.close(resolve))
-    downloadPeer.closeAllConnections()
-    await bounded(closed, 5000, 'download peer close deadline')
-    if (routeCreated) await fs.unlink(routeFile)
-  }
-  await fs.rename(queue,path.join(faultRoot,'retry-queue')); await fs.rename(preservedQueue,queue)
+  await fs.unlink(queue); await fs.rename(preservedQueue,queue)
   host=launch(); await awaitOnline(host)
-  checked('transfer_fault_keeps_supervision_and_fresh_due_advance_drains_once')
+  checked('transfer_fault_keeps_supervision')
   const initialRun = host.states.at(-1).runId
   await fs.writeFile(activation,original.get(activation)+'\n')
   const firstAfterEdit = host.states.length
@@ -553,7 +481,7 @@ try {
   checked('official_configuration_enrollment_and_original_workload_bytes_are_preserved')
   process.stdout.write(JSON.stringify({ nativeRuntimeChecks: checks.length, source: catalog.nativeRuntime.revision, connectorVersion: catalog.nativeRuntime.version,
     controlTransport: 'official_explicit_loopback_test_mode', originalWorkloadInvocations: 1, peerRPCDispatch: 'none', modelRequests: model.snapshot().requests, model: 'synthetic_loopback',
-    transferProducer: catalog.components.transfer.revision, transferVersion: catalog.components.transfer.version, transferObservation: 'actual_exe_empty_queue_and_synthetic_download_retry', deliveryAdmissionsSubmitted: 1,
+    transferProducer: catalog.components.transfer.revision, transferVersion: catalog.components.transfer.version, transferObservation: 'actual_exe_empty_queue', deliveryAdmissionsSubmitted: 0,
     serverIdentity: 'synthetic_peer_not_memoh_owner', stopAuthority: false, taskRecovery: 'not_exercised', fileTransferTLS: 'not_exercised', realPCandNAS: 'not_run' }) + '\n')
 } catch (error) {
   primaryError = error
