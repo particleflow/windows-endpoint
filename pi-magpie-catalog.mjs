@@ -1,3 +1,4 @@
+import { lstat, open } from 'node:fs/promises'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -52,7 +53,49 @@ export function projectMagpieCatalog(payload) {
   return { models, gaps }
 }
 
-export function magpieCatalogBinding(providerId, { fetchCatalog = fetch, resolveAuth = resolvePiCatalogAuth } = {}) {
+const startupKeyHook = '!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"'
+async function readStartupFile(file, limit, signal) {
+  signal.throwIfAborted()
+  const stat = await lstat(file)
+  if (!stat.isFile() || stat.size > limit) throw Error('catalog_startup_file_invalid')
+  const handle = await open(file,'r')
+  try {
+    const data = Buffer.alloc(limit+1)
+    const { bytesRead } = await handle.read(data)
+    signal.throwIfAborted()
+    if (bytesRead > limit) throw Error('catalog_startup_file_invalid')
+    return data.toString('utf8',0,bytesRead)
+  } finally {
+    await handle.close()
+  }
+}
+
+export async function resolvePiStartupCatalogAuth({config:{piConfigDir},provider,signal}) {
+  if (provider.apiKey !== startupKeyHook) throw Error('catalog_startup_configuration_required')
+  try {
+    const key = (await readStartupFile(path.join(piConfigDir,'private','magpie.key'),4096,signal)).trim()
+    if (!key || /[\r\n]/.test(key)) throw Error()
+    return {Authorization:`Bearer ${key}`}
+  } catch {
+    throw Error('catalog_startup_auth_unavailable')
+  }
+}
+
+export async function discoverPiStartupCatalog({providerId,profileDir,provider,signal}, options = {}) {
+  try {
+    signal.throwIfAborted()
+    const { discover } = magpieCatalogBinding(providerId,{
+      resolveAuth:resolvePiStartupCatalogAuth, ...options, limits:{bytes:1024*1024,rows:4096},
+    })({piConfigDir:profileDir})
+    const models = await discover({provider,signal})
+    return {models,gaps:discover.gaps}
+  } catch (error) {
+    if (error.message === 'catalog_startup_configuration_required') throw error
+    throw Error('catalog_startup_unavailable')
+  }
+}
+
+export function magpieCatalogBinding(providerId, { fetchCatalog = fetch, resolveAuth = resolvePiCatalogAuth, limits = undefined } = {}) {
   if (typeof providerId !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(providerId)) throw Error('catalog_provider_invalid')
   return config => {
     const discover = async ({ provider, signal }) => {
@@ -66,8 +109,17 @@ export function magpieCatalogBinding(providerId, { fetchCatalog = fetch, resolve
       const response = await fetchCatalog(url, { method: 'GET', headers, signal: effective, redirect: 'error' })
       if (response.status !== 200) { await response.body?.cancel(); throw Error('catalog_unavailable') }
       const chunks = []
-      for await (const chunk of response.body) chunks.push(chunk)
-      const projection = projectMagpieCatalog(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      let bytes = 0
+      for await (const chunk of response.body) {
+        effective.throwIfAborted()
+        bytes += chunk.byteLength
+        if (limits && bytes > limits.bytes) throw Error('catalog_response_too_large')
+        chunks.push(chunk)
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (limits && Array.isArray(payload?.data) && payload.data.length > limits.rows) throw Error('catalog_too_many_models')
+      const projection = projectMagpieCatalog(payload)
+      effective.throwIfAborted()
       discover.gaps = projection.gaps
       return projection.models
     }

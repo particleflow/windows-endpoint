@@ -1,11 +1,11 @@
 # Pi catalog projection
 
 `mergePiCatalog` is the pure model projection used by the native official Pi
-extension. It adds only fully described new models, preserves existing model
-metadata and overrides, rejects duplicate/malformed input, and never writes a
-profile or chooses a model. Authentication and the bounded Magpie model-list GET
-remain in the native extension's existing resolver; no OAuth, login, credential
-copy or inference is added.
+extension. It preserves active model IDs with incomplete metadata and existing
+model definitions, rejects duplicate or malformed input, and never writes a
+profile or chooses a model. Before registering models at startup, the extension
+reads the known hook's private key file and fetches the catalog within a
+five-second limit. Pi's native runtime supplies authentication for later refreshes.
 
 Current product preparation/startup follows
 [native catalog wiring](pi-native-catalog-product-wiring.md). The selected

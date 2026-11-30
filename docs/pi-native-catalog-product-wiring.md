@@ -40,11 +40,16 @@ The same guards reject a pending profile-switch transaction as in 49be5cc.
 
 It publishes one NEW nonsecret loader in the original profile's native
 `extensions/windows-endpoint-magpie.js`. Official Pi auto-discovers this .js
-resource in its existing agent directory, including the producer's unchanged
-`pi --mode json --provider ... --model ... --session-dir ...` argv. The loader
-contains only the approved provider ID, interval, original absolute profile and
-verified package entry URI. Existing native authentication is read at runtime;
-there is no credential in the loader or transaction journal.
+resource in its existing agent directory. The loader parses the existing
+`--provider` and `--model` arguments and awaits startup preparation with the
+bound provider, original profile and verified package entry. Startup accepts
+only the known private-key hook and reads its file without executing the command.
+The factory registers the catalog before Pi selects the CLI model.
+`session_start` checks the registration and actual model for an explicit task,
+without a startup GET or registration. An explicit startup failure writes a
+fixed short code to stderr and exits with status 2. The five-second deadline
+cannot cancel an in-flight file read. An explicit timed-out task exits immediately.
+During ordinary startup, a pending read may finish in the background.
 
 The producer's original PI_CODING_AGENT_DIR remains authoritative. The loader
 also checks that the process uses its bound profile before any directory GET.
@@ -115,8 +120,9 @@ the EXISTING official Pi 1.4.0 CLI at the original configuration's package/node
 paths and PI_CODING_AGENT_DIR, in JSON mode with no extra extension/provider-
 refresh flags and no SDK runtime instance. The existing user extension observes
 that very Pi's PID/session/registry through its command, with no LLM turn.
-A loopback directory adds a complete synthetic model; current model and override
-remain unchanged. Normal host stop releases that command, normal Pi shutdown
+A loopback directory adds the synthetic model `upstream-added`. Pi starts the
+session with it and preserves the override on the static model. Normal host
+stop releases that command. Normal Pi shutdown
 aborts a held directory GET, and no later request occurs. Settings/models/auth
 bytes and settings inode/mode/timestamps stay exact. A second normal launch with
 unknown durable work/attention starts no Pi and changes no unknown receipt or

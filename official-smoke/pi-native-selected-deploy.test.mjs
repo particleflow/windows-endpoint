@@ -56,7 +56,7 @@ return {snapshot:()=>({phase:'running',attention:null,cleanupAttention:null,jour
 try { await fs.writeFile(p.binding,JSON.stringify({config,piNativeCatalog}),{flag:'wx'}) } catch(error) { if(error.code==='EEXIST')return; throw error }
 const env={HOME:${JSON.stringify(original.base)},PATH:process.env.PATH,PI_CODING_AGENT_DIR:config.piConfigDir};
 for(const k of ['SystemRoot','WINDIR','COMSPEC','TEMP','TMP','APPDATA','LOCALAPPDATA'])if(process.env[k])env[k]=process.env[k];
-child=spawn(config.programs.node,[path.join(config.programs.piPackage,'dist/bundle/cli.js'),'--mode','json','--provider','approved','--model','selected','--session-dir',p.sessions,'--session-id',${JSON.stringify(randomUUID())},'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files'],{cwd:config.sourceRoot,env,stdio:['pipe','pipe','pipe']});
+child=spawn(config.programs.node,[path.join(config.programs.piPackage,'dist/bundle/cli.js'),'--mode','json','--provider','approved','--model','upstream-added','--session-dir',p.sessions,'--session-id',${JSON.stringify(randomUUID())},'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files'],{cwd:config.sourceRoot,env,stdio:['pipe','pipe','pipe']});
 done=new Promise(resolve=>child.once('close',resolve));child.stdout.on('data',v=>{out+=v});child.stderr.on('data',v=>{err+=v});child.stdin.end('/fixture-selected-observe\\n');
 const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);return}catch{await delay(25)}}throw Error('fixture Pi startup deadline');
 },stop:async()=>{if(!child)return;await fs.writeFile(p.release,'normal owned shutdown');const code=await done;await fs.writeFile(p.piOutput,out);await fs.writeFile(p.piError,err);if(code!==0)throw Error('fixture Pi exit failure')}}}
@@ -65,9 +65,11 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   const observer=path.join(f.base,'existing-user-extension.mjs')
   await fs.writeFile(observer,`import * as fs from 'node:fs/promises';import {setTimeout as delay} from 'node:timers/promises';export default function(pi){pi.registerCommand('fixture-selected-observe',{handler:async(_args,ctx)=>{const deadline=Date.now()+10000;while(!ctx.modelRegistry.getAll().some(m=>m.provider==='approved'&&m.id==='upstream-added')){if(Date.now()>deadline)throw Error('fixture native discovery deadline');await delay(25)}await fs.writeFile(${JSON.stringify(paths.audit)},JSON.stringify({pid:process.pid,session:ctx.sessionManager.getSessionId(),provider:ctx.model.provider,model:ctx.model.id,models:ctx.modelRegistry.getAll().filter(m=>m.provider==='approved').map(m=>({id:m.id,maxTokens:m.maxTokens,reasoning:m.reasoning}))}));while(true){try{await fs.access(${JSON.stringify(paths.release)});break}catch{await delay(25)}}}})}\n`)
   f.settingsRaw='\uFEFF'+JSON.stringify({extensions:[observer],packages:[],defaultProvider:'approved',defaultModel:'selected',custom:{keep:true}},null,3)+'\n'
-  const document=JSON.parse(f.modelsRaw.replace(/^\uFEFF/,''));document.providers.approved.baseUrl=`http://127.0.0.1:${server.address().port}/v1`
+  const document=JSON.parse(f.modelsRaw.replace(/^\uFEFF/,''));document.providers.approved.baseUrl=`http://${server.address().address}:${server.address().port}/v1`;document.providers.approved.apiKey='!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"'
   f.modelsRaw='\uFEFF'+JSON.stringify(document)
-  const authRaw=JSON.stringify({approved:{type:'api_key',key:'synthetic-selected-deploy'}})
+  const authRaw='{}', keyFile=path.join(f.config.piConfigDir,'private','magpie.key')
+  await fs.mkdir(path.dirname(keyFile))
+  await fs.writeFile(keyFile,'synthetic-selected-deploy')
   for(const [name,raw]of [['settings.json',f.settingsRaw],['models.json',f.modelsRaw],['auth.json',authRaw]])await fs.writeFile(path.join(f.config.piConfigDir,name),raw)
   const originalAcls=new Map()
   if(process.platform==='win32')for(const name of ['settings.json','models.json','auth.json'])originalAcls.set(name,await readCatalogFixtureAcl(path.join(f.config.piConfigDir,name)))
@@ -82,7 +84,7 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   assert.ok(running.out().includes('"phase":"running"'), JSON.stringify({exit:running.child.exitCode,status:running.out(),error:running.err()}))
   const observed=JSON.parse(await fs.readFile(paths.audit,'utf8')),forwarded=JSON.parse(await fs.readFile(paths.binding,'utf8'))
   assert.deepEqual(forwarded.config,f.config);assert.equal(forwarded.piNativeCatalog.profileDir,f.config.piConfigDir)
-  assert.equal(forwarded.piNativeCatalog.providerId,'approved');assert.equal(observed.provider,'approved');assert.equal(observed.model,'selected')
+  assert.equal(forwarded.piNativeCatalog.providerId,'approved');assert.equal(observed.provider,'approved');assert.equal(observed.model,'upstream-added')
   assert.ok(observed.models.some(m=>m.id==='upstream-added'));assert.equal(observed.models.find(m=>m.id==='selected').maxTokens,333)
   assert.equal(observed.models.find(m=>m.id==='selected').reasoning,false)
   assert.deepEqual(observed.models.map(m=>m.id).sort(),['selected','upstream-added'])
@@ -92,6 +94,8 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   const header=(await fs.readFile(paths.piOutput,'utf8')).trim().split('\n').map(JSON.parse).find(v=>v.type==='session')
   assert.equal(header.id,observed.session);assert.ok(Number.isSafeInteger(observed.pid))
   assert.match(await fs.readFile(paths.piError,'utf8'),/windows_endpoint_pi_catalog: refreshed/)
+  assert.doesNotMatch(await fs.readFile(paths.piError,'utf8'),/not found|custom model id/i)
+  assert.equal(await fs.readFile(keyFile,'utf8'),'synthetic-selected-deploy')
   assert.match(await fs.readFile(paths.piError,'utf8'),/windows_endpoint_pi_catalog: cancelled/)
   const finishedGets=gets;await delay(1100);assert.equal(gets,finishedGets)
   for(const [name,raw]of [['settings.json',f.settingsRaw],['models.json',f.modelsRaw],['auth.json',authRaw]])assert.equal(await fs.readFile(path.join(f.config.piConfigDir,name),'utf8'),raw)

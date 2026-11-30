@@ -72,6 +72,45 @@ test('production binding uses exactly one bounded GET with runtime auth and reco
   const models=await binding.discover({provider:{api:'openai-completions',baseUrl:'https://approved.example/prefix/v1'},signal:new AbortController().signal})
   assert.equal(models.length,14); assert.equal(binding.discover.gaps.length,7); assert.equal(calls,1)
 })
+test('startup auth only reads the known file hook and keeps secret text out of errors', async t => {
+  const {resolvePiStartupCatalogAuth} = await import('./pi-magpie-catalog.mjs')
+  const piConfigDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'pi-startup-auth-')))
+  t.after(() => fs.rm(piConfigDir,{recursive:true,force:true}))
+  const keyFile = path.join(piConfigDir,'private','magpie.key')
+  const sentinel = path.join(piConfigDir,'command-ran')
+  await fs.mkdir(path.dirname(keyFile))
+  const original = '  synthetic-startup-key\r\n'
+  await fs.writeFile(keyFile,original)
+  const args = {config:{piConfigDir},providerId:'approved',signal:new AbortController().signal}
+  const hook = '!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"'
+  const read = provider => resolvePiStartupCatalogAuth({...args,provider})
+  assert.deepEqual(await read({apiKey:hook}),{Authorization:'Bearer synthetic-startup-key'})
+  assert.equal(await fs.readFile(keyFile,'utf8'),original)
+  await assert.rejects(read({apiKey:`!touch "${sentinel}"`}),{message:'catalog_startup_configuration_required'})
+  await assert.rejects(fs.access(sentinel),{code:'ENOENT'})
+  await fs.writeFile(keyFile,' \r\n')
+  await assert.rejects(read({apiKey:hook}),{message:'catalog_startup_auth_unavailable'})
+  await fs.writeFile(keyFile,'synthetic-startup-key\nsecond-line')
+  await assert.rejects(read({apiKey:hook}),{message:'catalog_startup_auth_unavailable'})
+  await fs.writeFile(keyFile,'x'.repeat(65537))
+  await assert.rejects(read({apiKey:hook}),{message:'catalog_startup_auth_unavailable'})
+})
+
+test('startup discovery bounds the response stream and row count without changing projection', async () => {
+  const {discoverPiStartupCatalog} = await import('./pi-magpie-catalog.mjs')
+  const input = {providerId:'approved',profileDir:os.tmpdir(),provider:{api:'openai-completions',baseUrl:'https://example.test/v1'},signal:new AbortController().signal}
+  const discover = body => discoverPiStartupCatalog(input,{
+    resolveAuth:async () => ({Authorization:'Bearer synthetic'}),
+    fetchCatalog:async () => new Response(body),
+  })
+  assert.deepEqual(await discover(JSON.stringify({data:rows})),projectMagpieCatalog({data:rows}))
+  await assert.rejects(discover(' '.repeat(2*1024*1024)),{message:'catalog_startup_unavailable'})
+  await assert.rejects(discover(JSON.stringify({data:Array.from({length:5000},(_,id)=>({id:String(id)}))})),{message:'catalog_startup_unavailable'})
+  await assert.rejects(discover('{'),{message:'catalog_startup_unavailable'})
+  const aborted = AbortSignal.abort(Error('synthetic-abort-secret'))
+  await assert.rejects(discoverPiStartupCatalog({...input,signal:aborted}),{message:'catalog_startup_unavailable'})
+})
+
 test('CLI rejects provider flags on observer status and malformed enablement', async () => {
   await assert.rejects(hostMain(['status','--root','/unused','--pi-catalog-provider','approved']),{code:'host_arguments_invalid'})
   await assert.rejects(hostMain(['run','--root','/unused','--pi-catalog-provider','../wrong']),{code:'host_arguments_invalid'})

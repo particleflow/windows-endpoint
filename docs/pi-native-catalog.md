@@ -17,18 +17,15 @@ No extra task argv, SDK instance or service is used.
 See [the completed local product wiring](pi-native-catalog-product-wiring.md)
 for the exact normal entry, transaction, directed evidence and Windows limits.
 
-The resource is pi-magpie-native-extension.mjs, with its existing local imports
-pi-magpie-catalog.mjs and pi-catalog-sync.mjs retained alongside it. Pi's normal
-extension loader supplies the installed official SDK export readStoredCredential.
+The verified package entry is pi-magpie-native-profile-entry.mjs. Pi's loader
+supplies the official SDK export parseArgs to the automatic profile reference.
 No npm plugin, second Pi installation, external service or new credential is
 required for production loading. No writer/profile configuration is changed here.
 
 The launch owner must pass the already selected absolute PI_CODING_AGENT_DIR.
-For direct diagnostic loading of the raw extension rather than the product
-profile entry, use `--magpie-native-provider EXISTING_APPROVED_ID`. There is no provider ID, URL,
-profile path or model ID default. The provider must already exist in that profile's
-models.json. A missing/invalid selection leaves it disabled/configuration_required.
-`--magpie-native-interval-ms` defaults to 60000 and accepts at least 1000 ms.
+The automatic reference binds an existing provider in that profile's models.json.
+`--magpie-native-interval-ms` defaults to 60000 and accepts integer values from
+1 to 2147483647 milliseconds.
 Do not copy settings from another profile or replace an existing extension list.
 
 The implementation supplies the future writer's interface; it does not authorize or
@@ -40,10 +37,12 @@ an older process. The writer must choose a safe existing reload/launch boundary.
 
 ## Same-process behavior
 
-session_start registers only refreshModels for the existing provider and awaits
-`ctx.modelRegistry.refresh({providers:[id],allowNetwork:true,signal})`. One unref'd
-interval inside that Pi process refreshes while idle, coalescing requests. /model
-can also invoke the registered provider callback through Pi's ordinary refresh.
+The automatic reference awaits the startup catalog. Its factory registers the
+models and refresh callback before Pi resolves the CLI model. `session_start`
+checks the registration and actual model for an explicit task, then starts the
+unref'd refresh timer. It issues no startup GET and performs no registration.
+The first `before_agent_start` for an explicit task uses the startup snapshot.
+The `/model` command can invoke the callback through Pi's ordinary refresh.
 Commands magpie-native-status, magpie-native-refresh and magpie-native-cancel
 use official extension command handling, with no inference call. Status contains
 only result/counts, process ID, session ID and the selected model reference.
@@ -53,13 +52,16 @@ clears the interval, aborts active I/O and waits for its refresh to settle.
 The callback honors allowNetwork=false by returning its current in-memory list,
 without a GET. Its scoped callers explicitly request allowNetwork=true; do not
 use the provider opt-in when an entirely offline process is required. Discovery
-uses only the configured endpoint's models route, 15-second timeout, response
-cap and redirect refusal already implemented in pi-magpie-catalog.mjs.
+uses the configured endpoint's models route and refuses redirects. Startup has
+a five-second limit and bounds response bytes and model count. Later GETs retain
+the 15-second timeout. In-flight file reads cannot be cancelled by the startup
+deadline. An explicit task exits immediately on timeout. For ordinary startup,
+the process continues and an in-flight file read may finish in the background.
 
-Authentication resolves the selected original profile's native API-key record
-through Pi's readStoredCredential export or its existing environment reference;
-there is no token copy, login, OAuth refresh or credential persistence owned here.
-The official native model runtime remains responsible for its own auth semantics.
+Startup accepts only the `!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"` hook
+and reads the selected profile's `private/magpie.key` directly without running
+the command. An unsupported hook causes `startup_configuration_required` for
+an explicit task. The Pi model runtime handles later refresh authentication.
 
 Existing configured models win over discoveries, and modelOverrides remain Pi's
 topmost config layer. Complete discovered capabilities use the existing strict
@@ -72,9 +74,9 @@ static model retains its configured cost/capabilities and user overrides.
 
 No callback calls publish.persist; no dynamic entry is written to models.json,
 models-store.json or another cache. Network failure retains already learned
-models in that process. A new process offline has only its static config: learned
-IDs are lost unless the user independently configured them. This is intentional
-and is not offline durable discovery. The resource contains no file write,
+models in that process. An explicit task with an unavailable startup catalog,
+missing model, or mismatched registration or session model prints a fixed startup
+code on stderr and exits with status 2. The resource contains no file write,
 replacement, permission or ACL operation.
 
 Pi itself may still create its own generic empty models-store.json on a READ:
@@ -103,11 +105,11 @@ The fixture starts a deterministic loopback directory endpoint and the real CLI
 in RPC mode. Actual get_available_models calls read snapshots only. After the
 endpoint's generation changes, the in-process timer makes new IDs appear under
 the same PID and session ID; selected model, user override and messageCount=0
-remain unchanged. It verifies API-key resolution from synthetic native auth,
+remain unchanged. It verifies startup with the synthetic private key hook,
 missing metadata deferral, live-process cancellation before exit, EOF shutdown
 cancellation, no further requests after shutdown, network-failure retention,
-and offline restart losing dynamic IDs. Original models.json bytes/mtime and
-auth.json bytes remain exact. The loopback server counts any non-directory
+and explicit offline restart failing with status 2. Original models.json
+bytes/mtime and private key file bytes remain exact. The loopback server counts any non-directory
 request as inference and requires zero. No real provider/model endpoint is used.
 
 The first actual run failed only because it incorrectly required models-store.json

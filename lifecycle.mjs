@@ -150,7 +150,7 @@ export class StateStore {
 }
 
 export class NativeDriver {
-  constructor(config, { qualify, inheritedEnvironment = process.env, piCatalogEntry = null } = {}) {
+  constructor(config, { qualify, inheritedEnvironment = process.env } = {}) {
     this.config = config
     this.qualify = qualify
     // Environment is fully cleaned by the shared product function, not the plan
@@ -160,13 +160,6 @@ export class NativeDriver {
     this.previousChildren = new Map() // At most one previous owned generation per component, diagnostics only.
     const programs = programPaths(config)
     this.node = programs.node
-    for (const key of Object.keys(this.env)) {
-      if (/^MEMOH_PI_CATALOG_(NODE|ENTRY)$/i.test(key)) delete this.env[key]
-    }
-    if (piCatalogEntry) {
-      this.env.MEMOH_PI_CATALOG_NODE = this.node
-      this.env.MEMOH_PI_CATALOG_ENTRY = piCatalogEntry
-    }
     this.herdr = programs.herdr
     this.connector = programs.connector
     this.nativeConnector = isNativeRuntimeConfig(config) ? new NativeRuntimeConnector({ node: this.node, entry: this.connector,

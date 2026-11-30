@@ -6,7 +6,8 @@ import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { nativeCatalogResources, nativeCatalogPackage,
-  prepareNativePiCatalogReference, nativePiCatalogHostOptions } from './pi-native-catalog-profile.mjs'
+  prepareNativePiCatalogReference, nativePiCatalogHostOptions, renderNativeCatalogReference } from './pi-native-catalog-profile.mjs'
+import { pathToFileURL } from 'node:url'
 
 async function fixture(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'pi-native-wiring-')))
@@ -34,4 +35,28 @@ test('unprepared old profile stays compatible; opt-in and changed package fail w
   await fs.appendFile(path.join(f.packageRoot,nativeCatalogPackage.entry),'\n// changed\n')
   await assert.rejects(prepareNativePiCatalogReference(f),/resource_changed/)
   assert.equal(await fs.readFile(path.join(f.profileDir,'settings.json'),'utf8'),f.settingsRaw)
+})
+
+test('the selected candidate produces one deterministic early-loading reference and legacy bytes require a paired rollback', async t => {
+  const f = await fixture(t)
+  const plan = await prepareNativePiCatalogReference(f)
+  const json = JSON.stringify(plan.binding)
+  const resource = JSON.stringify(pathToFileURL(plan.binding.resource).href)
+  const old = `// windows-endpoint-native-catalog-v1 ${json}\nimport { activateNativeCatalog } from ${resource}\nexport default function(pi) { activateNativeCatalog(pi,${json}) }\n`
+  await fs.mkdir(path.dirname(plan.file))
+  await fs.writeFile(plan.file,old)
+  const preflight = () => nativePiCatalogHostOptions({config:{piConfigDir:f.profileDir},...f,requestedProviderId:'approved'})
+  await assert.rejects(preflight(),{code:'catalog_native_reference_conflict'})
+  assert.equal(await fs.readFile(plan.file,'utf8'),old)
+  assert.match(plan.bytes,/await prepareNativeCatalog\(/)
+  assert.equal(renderNativeCatalogReference(plan.binding),plan.bytes)
+  assert.equal((await prepareNativePiCatalogReference(f)).bytes,plan.bytes)
+  await fs.writeFile(plan.file,plan.bytes)
+  assert.equal((await preflight()).piNativeCatalog.resource,plan.binding.resource)
+  const oldEntry = await fs.readFile(plan.binding.resource)
+  await fs.appendFile(plan.binding.resource,'\n// different candidate\n')
+  await assert.rejects(preflight(),{code:'catalog_native_resource_changed'})
+  await fs.writeFile(plan.binding.resource,oldEntry)
+  await fs.writeFile(plan.file,plan.bytes)
+  assert.equal((await preflight()).piCatalogMode,'native')
 })

@@ -1,11 +1,9 @@
 // Package/profile wiring only. Reads verified package resources; never writes a
 // profile, selects a model, resolves credentials or creates a Pi runtime.
-import { readFile, lstat, realpath, mkdir, writeFile, rename, unlink } from 'node:fs/promises'
+import { readFile, lstat } from 'node:fs/promises'
 import path from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { projectMagpieCatalog } from './pi-magpie-catalog.mjs'
-import { mergePiCatalog } from './pi-catalog-sync.mjs'
+import { createHash } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 
 export const nativeCatalogSettingsKey = 'windowsEndpointPiCatalog'
 export const nativeCatalogReferenceName = 'windows-endpoint-magpie.js'
@@ -29,7 +27,7 @@ function settingsFrom(raw) {
 export function renderNativeCatalogReference(binding) {
   validateNativeCatalogBinding(binding)
   const json = JSON.stringify(binding)
-  return `// windows-endpoint-native-catalog-v1 ${json}\nimport { activateNativeCatalog } from ${JSON.stringify(pathToFileURL(binding.resource).href)}\nexport default function(pi) { activateNativeCatalog(pi,${json}) }\n`
+  return `// windows-endpoint-native-catalog-v1 ${json}\nimport { parseArgs } from '@earendil-works/pi-coding-agent'\nimport { activateNativeCatalog, prepareNativeCatalog } from ${JSON.stringify(pathToFileURL(binding.resource).href)}\nconst prepared = await prepareNativeCatalog(${json}, parseArgs(process.argv.slice(2)))\nexport default function(pi) { activateNativeCatalog(pi, prepared) }\n`
 }
 async function checkAutomaticReferenceDirectory(profileDir) {
   const directory=path.join(profileDir,'extensions')
@@ -70,38 +68,6 @@ export async function prepareNativePiCatalogReference({profileDir,packageRoot,ma
   const binding={schema:1,mode:'pi-in-process',providerId,intervalMs,resource,profileDir}
   return {file:path.join(profileDir,'extensions',nativeCatalogReferenceName),bytes:renderNativeCatalogReference(binding),binding}
 }
-// Prepare only a new task's private files before the official Pi CLI selects its model.
-export async function prepareTaskPiCatalog({ profileDir, sharedConfigDir, packageRoot, manifest, providerId, catalog, settingsRaw, modelsRaw }) {
-  const { models } = projectMagpieCatalog(catalog)
-  checkProfile(profileDir)
-  checkProfile(sharedConfigDir)
-  checkProvider(modelsRaw, providerId)
-  if (equalPath(profileDir, sharedConfigDir)) fail('catalog_task_profile_must_be_private')
-  const selected = await nativePiCatalogHostOptions({ config:{piConfigDir:sharedConfigDir}, packageRoot, manifest, requestedProviderId:providerId })
-  const settings = settingsFrom(settingsRaw)
-  const sharedBinding = await referenceBinding(sharedConfigDir)
-  if (!sharedBinding || sharedBinding.providerId !== selected.piNativeCatalog.providerId) fail('catalog_native_binding_required')
-  const binding = { ...sharedBinding, profileDir, taskPrivate:true }
-  const reference = path.join(profileDir,'extensions',nativeCatalogReferenceName)
-  await checkAutomaticReferenceDirectory(profileDir)
-  if ((settings.extensions ?? []).some(ext => ext.startsWith('-')&&!ext.startsWith('-builtin:'))) fail('catalog_native_extension_filter_requires_review')
-  const document = JSON.parse(modelsRaw.replace(/^\uFEFF/, ''))
-  const next = mergePiCatalog(document, providerId, models)
-  const provider = next.providers[providerId]
-  // The existing Magpie file hook belongs to the shared profile. Pi changes
-  // PI_CODING_AGENT_DIR for this task, so bind the hook to the original file.
-  if (provider.apiKey === '!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"') {
-    const credentialFile = path.join(sharedConfigDir, 'private', 'magpie.key').split(path.sep).join('/')
-    provider.apiKey = `!cat -- '${credentialFile.replaceAll("'", "'\\''")}'`
-  }
-  return {
-    modelsPath: path.join(profileDir, 'models.json'),
-    modelsAfter: JSON.stringify(next, null, 2) + '\n',
-    file: reference,
-    bytes: renderNativeCatalogReference(binding),
-  }
-}
-
 function validateNativeCatalogBinding(value, resource) {
   if (!object(value) || value.schema !== 1 || value.mode !== 'pi-in-process' || !validProvider(value.providerId)
     || !Number.isSafeInteger(value.intervalMs) || value.intervalMs <= 0 || value.intervalMs > 2147483647
@@ -157,81 +123,4 @@ export async function nativePiCatalogHostOptions({ config, packageRoot, manifest
   checkProvider(modelsRaw,binding.providerId)
   return {piCatalogMode:'native',piCatalogProviderId:binding.providerId,
     piNativeCatalog:{profileDir:config.piConfigDir,providerId:binding.providerId,resource}}
-}
-
-async function taskDirectory(dir) {
-  checkProfile(dir)
-  const info = await lstat(dir)
-  if (!info.isDirectory() || info.isSymbolicLink() || !equalPath(dir, await realpath(dir))) fail('catalog_task_profile_unsafe')
-  return path.resolve(dir)
-}
-
-async function taskFile(file) {
-  const info = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error })
-  if (!info) return null
-  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) fail('catalog_task_file_unsafe')
-  return readFile(file, 'utf8')
-}
-
-async function publishTaskFile(file, bytes) {
-  const temp = path.join(path.dirname(file), `.pi-catalog-${randomUUID()}.tmp`)
-  try {
-    await writeFile(temp, bytes, {flag:'wx',mode:0o600})
-    await rename(temp, file)
-  } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error }) }
-}
-
-export async function publishTaskPiModels(profileDir, providerId, models) {
-  await taskDirectory(profileDir)
-  const file = path.join(profileDir, 'models.json')
-  const raw = await taskFile(file)
-  if (!raw) fail('catalog_existing_provider_required')
-  const document = JSON.parse(raw.replace(/^\uFEFF/, ''))
-  const next = mergePiCatalog(document, providerId, models)
-  const bytes = JSON.stringify(next, null, 2) + '\n'
-  if (bytes !== raw) await publishTaskFile(file, bytes)
-}
-
-async function runTaskPiCatalog(args, input) {
-  const options = new Map()
-  for (let i = 0; i < args.length; i += 2) {
-    const key = args[i], value = args[i+1]
-    if (!['--config-dir','--task-config-dir','--provider'].includes(key) || !value || options.has(key)) fail('catalog_task_arguments_invalid')
-    options.set(key,value)
-  }
-  if (options.size !== 3) fail('catalog_task_arguments_invalid')
-  const sharedConfigDir = await taskDirectory(options.get('--config-dir'))
-  const profileDir = await taskDirectory(options.get('--task-config-dir'))
-  if (equalPath(profileDir,sharedConfigDir) || [profileDir,sharedConfigDir].some((dir,i) => {
-    const relative = path.relative(dir,[sharedConfigDir,profileDir][i])
-    return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-  })) fail('catalog_task_profile_must_be_private')
-
-  const providerId = options.get('--provider')
-  const packageRoot = path.dirname(fileURLToPath(import.meta.url))
-  const manifest = JSON.parse(await readFile(path.join(packageRoot,'candidate.json'),'utf8'))
-  const extensions = path.join(profileDir,'extensions')
-  await mkdir(extensions).catch(error => { if (error.code !== 'EEXIST') throw error })
-  await taskDirectory(extensions)
-  const settingsRaw = await taskFile(path.join(profileDir,'settings.json')) ?? '{}'
-  const modelsRaw = await taskFile(path.join(profileDir,'models.json'))
-  if (!modelsRaw) fail('catalog_existing_provider_required')
-  const chunks = []
-  for await (const chunk of input) chunks.push(chunk)
-  const catalog = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-  const plan = await prepareTaskPiCatalog({ profileDir, sharedConfigDir, packageRoot, manifest, providerId, catalog, settingsRaw, modelsRaw })
-  await taskFile(plan.file)
-  await publishTaskFile(plan.modelsPath,plan.modelsAfter)
-  await publishTaskFile(plan.file,plan.bytes)
-  return {state:'ready'}
-}
-
-if (process.argv[1] && equalPath(process.argv[1],fileURLToPath(import.meta.url))) {
-  runTaskPiCatalog(process.argv.slice(2),process.stdin)
-    .then(result => { process.stdout.write(JSON.stringify(result)+'\n') })
-    .catch(error => {
-      const code = /^catalog_[a-z_]+$/.test(error.message) ? error.message : 'catalog_task_prepare_failed'
-      process.stderr.write(JSON.stringify({error:code})+'\n')
-      process.exitCode = 2
-    })
 }

@@ -230,8 +230,7 @@ export class ForegroundHost {
       const request = transferBlocked ? { ...this.request, transfer: 'disabled' } : this.request
       const runtime = this.createTestRuntime ? await this.createTestRuntime({config,stateDirectory:this.stateDirectory,piNativeCatalog:this.piNativeCatalog}) :
         await createExplicitRuntime({config,stateDirectory:this.stateDirectory,request,
-          connectorEnabled:!piBlocked && !incompatible.some(role => role === 'connector.enrollmentFile' || role === 'programs.connectorPackage' || role === 'programs.node' || role === 'sourceRoot'),
-          piCatalogEntry:this.piNativeCatalog && path.join(packageRoot,'pi-native-catalog-profile.mjs')})
+          connectorEnabled:!piBlocked && !incompatible.some(role => role === 'connector.enrollmentFile' || role === 'programs.connectorPackage' || role === 'programs.node' || role === 'sourceRoot')})
       this.runtime = runtime
       try {
         await runtime.start({onQualified: () => {}, onRecovery: () => this.publish(true), checkpoint: async () => {

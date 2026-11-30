@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const piPackage = process.env.PI_NATIVE_FIXTURE_PACKAGE
-const extension = fileURLToPath(new URL('../pi-magpie-native-extension.mjs',import.meta.url))
+import { renderNativeCatalogReference, nativeCatalogReferenceName } from '../pi-native-catalog-profile.mjs'
+const resource = fileURLToPath(new URL('../pi-magpie-native-profile-entry.mjs',import.meta.url))
 test('official Pi 1.4 native catalog changes in the same process without profile writes or model changes', {skip:!piPackage,timeout:45000}, async t => {
   assert.equal(JSON.parse(await fs.readFile(path.join(piPackage,'package.json'),'utf8')).version,'1.4.0')
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'pi-native-catalog-')))
@@ -41,17 +42,21 @@ test('official Pi 1.4 native catalog changes in the same process without profile
     res.end(JSON.stringify({data:[row('selected'),row('learned-'+generation),{...row('incomplete'),max_output_tokens:undefined}]}))
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  const config={providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'$UNSET_FIXTURE_REFERENCE',models:[{id:'selected',name:'User selected',reasoning:false,input:['text'],contextWindow:4096,maxTokens:512,cost:{input:2,output:3,cacheRead:0,cacheWrite:0}}],modelOverrides:{selected:{maxTokens:333}}}}}
+  const config={providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://${server.address().address}:${server.address().port}/v1`,apiKey:'!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"',models:[{id:'selected',name:'User selected',reasoning:false,input:['text'],contextWindow:4096,maxTokens:512,cost:{input:2,output:3,cacheRead:0,cacheWrite:0}}],modelOverrides:{selected:{maxTokens:333}}}}}
   const modelBytes=JSON.stringify(config,null,3)+'\n'
-  const authBytes=JSON.stringify({'fixture-provider':{type:'api_key',key:'synthetic-native-key'}})
+  const keyFile = path.join(profile,'private','magpie.key')
+  const authBytes = 'synthetic-native-key'
+  await fs.mkdir(path.dirname(keyFile))
+  await fs.mkdir(path.join(profile,'extensions'))
+  await fs.writeFile(path.join(profile,'extensions',nativeCatalogReferenceName),renderNativeCatalogReference({schema:1,mode:'pi-in-process',providerId:'fixture-provider',profileDir:profile,resource,intervalMs:1000}))
   await fs.writeFile(path.join(profile,'models.json'),modelBytes)
-  await fs.writeFile(path.join(profile,'auth.json'),authBytes)
+  await fs.writeFile(keyFile,authBytes)
   await fs.writeFile(path.join(profile,'settings.json'),'{}')
   const originalStamp=(await fs.stat(path.join(profile,'models.json'),{bigint:true})).mtimeNs
   function launch() {
     const env={HOME:root,PATH:process.env.PATH,PI_CODING_AGENT_DIR:profile}
     for(const key of ['SystemRoot','WINDIR','COMSPEC','TEMP','TMP','APPDATA','LOCALAPPDATA'])if(process.env[key])env[key]=process.env[key]
-    const child=spawn(process.execPath,[path.join(piPackage,'dist/bundle/cli.js'),'--mode','rpc','--provider','fixture-provider','--model','selected','--session-dir',sessions,'--session-id',randomUUID(),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--extension',extension,'--magpie-native-provider','fixture-provider','--magpie-native-interval-ms','1000'],{cwd:work,env,stdio:['pipe','pipe','pipe']})
+    const child=spawn(process.execPath,[path.join(piPackage,'dist/bundle/cli.js'),'--mode','rpc','--provider','fixture-provider','--model','learned-1','--session-dir',sessions,'--session-id',randomUUID(),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files'],{cwd:work,env,stdio:['pipe','pipe','pipe']})
     const pending=new Map(), notifications=[];let buffer='',stderr='',serial=0
     const done=new Promise(resolve=>child.on('exit',(code,signal)=>resolve({code,signal})))
     child.stderr.on('data',data=>{stderr+=data})
@@ -79,6 +84,8 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   const getModels=async p=>{const r=await p.send('get_available_models');assert.equal(r.success,true);return r.data.models.filter(m=>m.provider==='fixture-provider')}
   const first=launch()
   const initial=await first.send('get_state');assert.equal(initial.success,true)
+  assert.equal(initial.data.model.id,'learned-1')
+  assert.doesNotMatch(first.stderr(),/not found|custom model id/i)
   const session=initial.data.sessionId, pid=first.child.pid
   const one=await waitFor(()=>getModels(first),models=>models.some(m=>m.id==='learned-1'))
   assert.equal(one.find(m=>m.id==='selected').maxTokens,333)
@@ -88,7 +95,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   await waitFor(()=>getModels(first),models=>models.some(m=>m.id==='learned-2'))
   const same=await first.send('get_state')
   assert.equal(first.child.pid,pid);assert.equal(same.data.sessionId,session)
-  assert.equal(same.data.model.id,'selected');assert.equal(same.data.messageCount,0)
+  assert.equal(same.data.model.id,'learned-1');assert.equal(same.data.messageCount,0)
   await first.send('prompt',{message:'/magpie-native-status'})
   await waitFor(async()=>first.notifications,ns=>ns.some(n=>n.message?.includes('magpieNativeCatalog')))
   const status=JSON.parse(first.notifications.at(-1).message).magpieNativeCatalog
@@ -103,7 +110,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   await first.send('prompt',{message:'/magpie-native-cancel'})
   await waitFor(async()=>cancelled,n=>n>beforeCancel)
   assert.equal(first.child.exitCode,null)
-  const alive=await first.send('get_state');assert.equal(alive.data.sessionId,session);assert.equal(alive.data.model.id,'selected');assert.equal(alive.data.messageCount,0)
+  const alive=await first.send('get_state');assert.equal(alive.data.sessionId,session);assert.equal(alive.data.model.id,'learned-1');assert.equal(alive.data.messageCount,0)
   const nextHeld=held
   await waitFor(async()=>held,n=>n>nextHeld)
   const beforeShutdownCancel=cancelled
@@ -113,19 +120,16 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   const afterStop=requests;await delay(1100);assert.equal(requests,afterStop)
   hold=false;offline=true
   const restarted=launch()
-  const restartedState=await restarted.send('get_state');assert.equal(restartedState.success,true)
-  assert.notEqual(restarted.child.pid,pid)
-  const restored=await getModels(restarted)
-  assert.deepEqual(restored.map(m=>m.id),[])
-  assert.equal(restartedState.data.model.id,'selected')
-  restarted.child.stdin.end();assert.equal((await restarted.done).code,0)
+  assert.equal((await restarted.done).code,2)
+  assert.match(restarted.stderr(),/startup_unavailable/)
+  assert.doesNotMatch(restarted.stderr(),/not found|custom model id|synthetic-native-key/i)
   assert.equal(await fs.readFile(path.join(profile,'models.json'),'utf8'),modelBytes)
   assert.equal((await fs.stat(path.join(profile,'models.json'),{bigint:true})).mtimeNs,originalStamp)
-  assert.equal(await fs.readFile(path.join(profile,'auth.json'),'utf8'),authBytes)
+  assert.equal(await fs.readFile(keyFile,'utf8'),authBytes)
   // Pi 1.4 FileModelsStore.read uses FileAuthStorageBackend.ensureFileExists:
   // a read can create its generic empty store even without context.persist.
   // Require exact empty bytes, not a false claim that the file never exists.
   assert.equal(await fs.readFile(path.join(profile,'models-store.json'),'utf8'),'{}')
   assert.equal(inference,0)
-  process.stdout.write(JSON.stringify({officialPi:'1.4.0',sameProcessRefresh:true,sameSession:true,modelUnchanged:true,modelsJsonUnchanged:true,authUnchanged:true,networkFailureRetains:true,restartOfflineForgetsDynamic:true,shutdownCancels:true,inferenceRequests:inference})+'\n')
+  process.stdout.write(JSON.stringify({officialPi:'1.4.0',sameProcessRefresh:true,sameSession:true,modelUnchanged:true,modelsJsonUnchanged:true,authUnchanged:true,networkFailureRetains:true,restartOfflineFails:true,shutdownCancels:true,inferenceRequests:inference})+'\n')
 })

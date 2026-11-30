@@ -21,11 +21,11 @@ export async function validateRuntimeConfiguration(config, request) {
   if (request.transfer === 'existing-queue') await inspectInstalledTransfer(config)
 }
 
-export async function createExplicitRuntime({ config, stateDirectory, request, piCatalogEntry = null, connectorEnabled = true }) {
+export async function createExplicitRuntime({ config, stateDirectory, request, connectorEnabled = true }) {
   request = validateRuntimeRequest(request, config)
   config = connectorEnabled ? (await validateInstalledConfiguration(config, { inspectHistoryOnly: true })).config :
     { ...config, programs: { ...config.programs, herdr: await resolveNativeHerdr(config) } }
-  const driver = new NativeDriver(config, { piCatalogEntry, qualify: async () => {
+  const driver = new NativeDriver(config, { qualify: async () => {
     try {
       driver.herdrVersion = connectorEnabled ? (await inspectInstalled(config, undefined, { inspectHistoryOnly: true })).versions.herdr :
         await inspectHerdr(config.programs.herdr, managedEnvironment(config))

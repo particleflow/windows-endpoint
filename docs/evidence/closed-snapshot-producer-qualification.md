@@ -1,6 +1,6 @@
 # Retained snapshot consumer and producer qualification
 
-The current producer pin is `d28434e231621efe340342c81102fdb36ca89041`.
+The current producer pin is `6efead1657cf038f521f07e9590b70fdad78e882`.
 
 The consumer source `3c970163feeb949a3d5b73af590f6ca1116bc3fd` is locally
 cherry-picked onto retirement head `c221aedfb600249ca2f8547a036c5b21019943ba`
@@ -123,7 +123,7 @@ transaction is removed.
 The candidate manifest still records `positive_production_tls: unverified`;
 the packaging workflow does not perform that assertion.
 
-The current passing packaging run is
+The sixteenth packaging run was
 [46316503152](https://github.com/particleflow/windows-endpoint/actions/runs/46316503152),
 manually dispatched on branch `package/endpoint-20261129` (2026-11-30,
 06:12:45 to 06:22:26 Beijing time). It built endpoint commit
@@ -150,6 +150,43 @@ Before package replacement, recovery evidence now comes only from the host's
 own Herdr pipe, and machine-wide process enumeration and classification were
 removed along with `host-recovery.ps1`, the classifier and the start-time
 lookback.
+
+The candidate manifest still records `positive_production_tls: unverified`;
+the packaging workflow does not perform that assertion.
+
+The current passing packaging run is
+[46370005331](https://github.com/particleflow/windows-endpoint/actions/runs/46370005331),
+manually dispatched on branch `package/endpoint-20261129` (2026-11-30,
+14:56:48 to 15:16:10 Beijing time). It built endpoint commit
+`c923d93ed7e60ccbdfe0af650e9b1a6098ababca`, whose tree equals integration
+branch `feat/ci-contract-sync` at commit
+`1ceab6c146dbdbbc34527a18828e6cb35080ba8d`, with producer source
+`6efead1657cf038f521f07e9590b70fdad78e882`. `Official Windows dependencies in
+isolated roots`, `delivery (ubuntu-latest)` and `Explicit Windows host with
+source-built transfer CLI` passed on the first attempt. `delivery
+(windows-2025)` failed on its first attempt: exactly one of 498 tests timed
+out, `same generation projects the latest native connection observation` in
+`native-connector.test.mjs` (5-second connector-state deadline, 5021.9 ms).
+Only that job was rerun at the same commit (15:12:52 to 15:16:10 Beijing time).
+It passed on the second attempt with 497 passed, 1 skipped and 0 failed. The
+same test took 201.3 ms. The overall run succeeded.
+
+Its candidate artifact is
+`windows-endpoint-review-c923d93ed7e6-win32-x64.zip` (23,192,657 bytes, 108
+entries, the same count as the sixteenth candidate, SHA-256
+`578f034f8e667bfa01355cd4b4283669cc21dcdd5a590fe8512ba7a64a74cdb9`), with
+`candidate.json` SHA-256
+`b2cf13bc7063be63ed95379522bb9a4adfaee7c6d08a5c785717bd5345ac541a`.
+`transfer/transferqueue.exe` is 11,517,440 bytes with SHA-256
+`c64b1fad3a2bf943af0029a7a007b5312f710fd2796f6d0f90323f1616f5f7a8`. All eight
+package-smoke checks passed.
+
+The endpoint removed paths used only by older versions and the old data
+service, along with entry points that had no callers (288 net lines of product
+code removed), and the bundle pins the cleaned-up server snapshot `6efead16`
+as the producer source. The API base URL accepts only the current spelling
+without a trailing slash, and packaging removed the download smoke check
+because the product has no download registration entry point.
 
 The candidate manifest still records `positive_production_tls: unverified`;
 the packaging workflow does not perform that assertion.
