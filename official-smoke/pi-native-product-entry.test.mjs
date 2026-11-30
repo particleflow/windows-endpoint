@@ -42,7 +42,7 @@ while(true){try{await fs.access(${JSON.stringify(release)});break}catch{await de
 })}\n`)
   const settings={extensions:[observer],packages:[],defaultProvider:'fixture-provider',defaultModel:'selected',userSetting:{keep:true}}
   const oldSettingsRaw='\uFEFF'+JSON.stringify(settings,null,3)+'\n'
-  const modelsRaw='\uFEFF'+JSON.stringify({providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://${server.address().address}:${server.address().port}/v1`,apiKey:'!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"',models:[{id:'selected',name:'Keep user selection',contextWindow:4096,maxTokens:512,reasoning:false,input:['text']}],modelOverrides:{selected:{maxTokens:333}}}}})
+  const modelsRaw='\uFEFF'+JSON.stringify({providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://${server.address().address}:${server.address().port}/v1`,apiKey:'synthetic-static-fixture',models:[{id:'selected',name:'Keep user selection',contextWindow:4096,maxTokens:512,reasoning:false,input:['text']}],modelOverrides:{selected:{maxTokens:333}}}}})
   const authRaw='synthetic-product-key', keyFile=path.join(profileDir,'private','magpie.key')
   await fs.mkdir(path.dirname(keyFile))
   await fs.writeFile(path.join(profileDir,'models.json'),modelsRaw);await fs.writeFile(keyFile,authRaw)

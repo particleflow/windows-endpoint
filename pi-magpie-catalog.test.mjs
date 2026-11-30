@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { projectMagpieCatalog, magpieCatalogBinding, resolvePiCatalogAuth } from './pi-magpie-catalog.mjs'
+import { projectMagpieCatalog, magpieCatalogBinding, readPiCatalogKey } from './pi-magpie-catalog.mjs'
 import { mergePiCatalog } from './pi-catalog-sync.mjs'
 import { hostMain } from './host.mjs'
 import * as fs from 'node:fs/promises'
@@ -48,59 +48,31 @@ test('ambiguous, incomplete or paged metadata never supplies guessed capabilitie
   assert.throws(() => projectMagpieCatalog({data:[base,base]}))
   assert.throws(() => projectMagpieCatalog({data:[],has_more:true}))
 })
-test('native auth reads only the selected existing path without a mutable credential store', async () => {
-  const config = {piConfigDir:'/existing/profile'}, provider = {apiKey:'$ORIGINAL_REFERENCE'}
-  let reads=0
-  const headers = await resolvePiCatalogAuth({config,providerId:'approved',provider,loadSDK:async () => ({readStoredCredential(id,file) {
-    reads++; assert.equal(id,'approved'); assert.ok(file.endsWith('auth.json'))
-    return {type:'api_key',key:'synthetic-runtime-key'}
-  }})})
-  assert.equal(headers.Authorization,'Bearer synthetic-runtime-key'); assert.equal(reads,1)
-  const none = async () => ({readStoredCredential:() => undefined})
-  assert.equal((await resolvePiCatalogAuth({config,providerId:'approved',provider,env:{ORIGINAL_REFERENCE:'synthetic-env-key'},loadSDK:none})).Authorization,'Bearer synthetic-env-key')
-  await assert.rejects(resolvePiCatalogAuth({config,providerId:'approved',provider:{apiKey:'!never-execute'},loadSDK:none}))
-  await assert.rejects(resolvePiCatalogAuth({config,providerId:'approved',provider,loadSDK:async () => ({readStoredCredential:() => ({type:'oauth',access:'unused'})})}))
-})
-test('production binding uses exactly one bounded GET with runtime auth and records deferred fields', async () => {
+test('production binding uses exactly one bounded GET with the in-memory key and records deferred fields', async () => {
   let calls=0
-  const config={piConfigDir:'/existing/profile'}
-  const binding=magpieCatalogBinding('approved',{resolveAuth:async args => {assert.equal(args.config,config); return {Authorization:'Bearer synthetic'}},fetchCatalog:async (url,options) => {
+  const binding=magpieCatalogBinding('approved',{apiKey:'synthetic',fetchCatalog:async (url,options) => {
     calls++; assert.equal(url.href,'https://approved.example/prefix/v1/models'); assert.equal(options.method,'GET'); assert.equal(options.redirect,'error')
     assert.equal(options.headers.Authorization,'Bearer synthetic')
     return new Response(JSON.stringify({data:rows}))
-  }})(config)
+  }})
   const models=await binding.discover({provider:{api:'openai-completions',baseUrl:'https://approved.example/prefix/v1'},signal:new AbortController().signal})
   assert.equal(models.length,14); assert.equal(binding.discover.gaps.length,7); assert.equal(calls,1)
 })
-test('startup auth only reads the known file hook and keeps secret text out of errors', async t => {
-  const {resolvePiStartupCatalogAuth} = await import('./pi-magpie-catalog.mjs')
+test('startup reads the trimmed key without modifying its file', async t => {
   const piConfigDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'pi-startup-auth-')))
   t.after(() => fs.rm(piConfigDir,{recursive:true,force:true}))
   const keyFile = path.join(piConfigDir,'private','magpie.key')
-  const sentinel = path.join(piConfigDir,'command-ran')
   await fs.mkdir(path.dirname(keyFile))
   const original = '  synthetic-startup-key\r\n'
   await fs.writeFile(keyFile,original)
-  const args = {config:{piConfigDir},providerId:'approved',signal:new AbortController().signal}
-  const hook = '!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"'
-  const read = provider => resolvePiStartupCatalogAuth({...args,provider})
-  assert.deepEqual(await read({apiKey:hook}),{Authorization:'Bearer synthetic-startup-key'})
+  assert.equal(await readPiCatalogKey(piConfigDir,new AbortController().signal),'synthetic-startup-key')
   assert.equal(await fs.readFile(keyFile,'utf8'),original)
-  await assert.rejects(read({apiKey:`!touch "${sentinel}"`}),{message:'catalog_startup_configuration_required'})
-  await assert.rejects(fs.access(sentinel),{code:'ENOENT'})
-  await fs.writeFile(keyFile,' \r\n')
-  await assert.rejects(read({apiKey:hook}),{message:'catalog_startup_auth_unavailable'})
-  await fs.writeFile(keyFile,'synthetic-startup-key\nsecond-line')
-  await assert.rejects(read({apiKey:hook}),{message:'catalog_startup_auth_unavailable'})
-  await fs.writeFile(keyFile,'x'.repeat(65537))
-  await assert.rejects(read({apiKey:hook}),{message:'catalog_startup_auth_unavailable'})
 })
 
 test('startup discovery bounds the response stream and row count without changing projection', async () => {
   const {discoverPiStartupCatalog} = await import('./pi-magpie-catalog.mjs')
-  const input = {providerId:'approved',profileDir:os.tmpdir(),provider:{api:'openai-completions',baseUrl:'https://example.test/v1'},signal:new AbortController().signal}
+  const input = {providerId:'approved',apiKey:'synthetic',provider:{api:'openai-completions',baseUrl:'https://example.test/v1'},signal:new AbortController().signal}
   const discover = body => discoverPiStartupCatalog(input,{
-    resolveAuth:async () => ({Authorization:'Bearer synthetic'}),
     fetchCatalog:async () => new Response(body),
   })
   assert.deepEqual(await discover(JSON.stringify({data:rows})),projectMagpieCatalog({data:rows}))

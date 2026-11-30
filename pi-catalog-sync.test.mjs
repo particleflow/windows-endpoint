@@ -42,7 +42,7 @@ async function startupFixture(t, serve) {
   await fs.writeFile(path.join(profileDir,'private','magpie.key'),'synthetic-sync-key')
   await fs.writeFile(path.join(profileDir,'models.json'),JSON.stringify({providers:{magpie:{
     api:'openai-completions',baseUrl:`http://${server.address().address}:${server.address().port}/v1`,
-    apiKey:'!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"',models:[{id:'existing',name:'Keep name'}],
+    models:[{id:'existing',name:'Keep name'}],
   }}}))
   return profileDir
 }
@@ -59,26 +59,46 @@ test('factory registers the startup snapshot before session_start and the first 
   })
   const {prepareNativeCatalog,activateNativeCatalog} = await import(entryUrl)
   const prepared = await prepareNativeCatalog(bindingFor(profileDir),{provider:'magpie',model:'new/nested-model'},profileDir)
-  const events = new Map(), calls = []
+  const events = new Map(), calls = [], commands = new Map(), notifications = []
   let registered
-  const pi = {registerFlag(){},registerCommand(){},on:(event,handler) => events.set(event,handler),registerProvider(id,config){
+  const pi = {registerFlag(){},registerCommand:(name,command) => commands.set(name,command),on:(event,handler) => events.set(event,handler),registerProvider(id,config){
     registered = config
     assert.equal(id,'magpie')
-    assert.equal(config.apiKey,undefined)
     assert.equal(config.models[0].name,'Keep name')
     assert.equal(config.models[1].id,'new/nested-model')
     calls.push('register')
   }}
   const ctx = {model:{provider:'magpie',id:'new/nested-model'},modelRegistry:{getRegisteredProviderConfig:()=>registered,async refresh(){calls.push('refresh');return {errors:new Map()}}}}
   activateNativeCatalog(pi,prepared)
+  assert.equal(registered.apiKey,'synthetic-sync-key')
+  assert.ok(!registered.apiKey.startsWith('!'))
   assert.deepEqual(calls,['register'])
   await events.get('session_start')({},ctx)
+  await commands.get('magpie-native-status').handler('',{...ctx,sessionManager:{getSessionId:()=> 'fixture'},ui:{notify:text=>notifications.push(text)}})
+  assert.equal(notifications.length,1)
+  assert.ok(!notifications[0].includes('synthetic-sync-key'))
   await events.get('before_agent_start')({},ctx)
   assert.deepEqual(calls,['register'])
   assert.equal(requests,1)
   await events.get('before_agent_start')({},ctx)
   assert.deepEqual(calls,['register','refresh'])
   await events.get('session_shutdown')()
+})
+
+test('registration escapes a leading bang and dollar syntax as a literal key', async t => {
+  const {activateNativeExtension} = await import('./pi-magpie-native-extension.mjs')
+  const apiKey = '!fixture$VALUE${HOME}'
+  let registration
+  activateNativeExtension({registerFlag(){},registerCommand(){},on(){},registerProvider(_id,config){registration=config}}, {
+    providerId:'magpie', apiKey, provider:{models:[]}, snapshot:{models:[],gaps:[]},
+  })
+  assert.equal(registration.apiKey,'$!fixture$$VALUE$${HOME}')
+  const parser = process.env.PI_CATALOG_PARSER_FIXTURE
+  await t.test('the Pi parser restores the original key without treating it as a command', {skip:!parser}, async () => {
+    const {resolveConfigValue,isCommandConfigValue} = await import(parser)
+    assert.equal(isCommandConfigValue(registration.apiKey),false)
+    assert.equal(resolveConfigValue(registration.apiKey),apiKey)
+  })
 })
 
 test('Windows startup accepts the same profile with a differently cased drive letter', {skip:process.platform !== 'win32'}, async t => {
@@ -91,7 +111,7 @@ test('Windows startup accepts the same profile with a differently cased drive le
   assert.equal(prepared.snapshot.models[0].id,'existing')
 })
 
-for (const kind of ['missing','wrong','registration','ignored','unauthorized','malformed','oversize','excess','timeout','unknown-hook']) {
+for (const kind of ['missing','wrong','registration','ignored','unauthorized','malformed','oversize','excess','timeout','missing-key','directory-key','empty-key','multiline-key','oversize-key','ordinary-missing-key']) {
   test(`explicit startup hard exits with a fixed code on ${kind}`, {timeout:9000}, async t => {
     let requests = 0
     const profileDir = await startupFixture(t,(_req,res) => {
@@ -103,21 +123,21 @@ for (const kind of ['missing','wrong','registration','ignored','unauthorized','m
       if (kind === 'excess') return res.end(JSON.stringify({data:Array.from({length:5000},(_,id)=>({id:String(id)}))}))
       res.end(JSON.stringify({data:[{id:'new/nested-model'}]}))
     })
-    const marker = path.join(profileDir,'hook-ran')
-    if (kind === 'unknown-hook') {
-      const modelsFile = path.join(profileDir,'models.json')
-      const models = JSON.parse(await fs.readFile(modelsFile,'utf8'))
-      models.providers.magpie.apiKey = `!node -e "require('node:fs').writeFileSync(process.argv[1],'ran')" "${marker}"`
-      await fs.writeFile(modelsFile,JSON.stringify(models))
-    }
+    const keyFile = path.join(profileDir,'private','magpie.key')
+    const missingKey = /missing-key$/.test(kind)
+    if (missingKey || kind === 'directory-key') await fs.unlink(keyFile)
+    if (kind === 'directory-key') await fs.mkdir(keyFile)
+    if (kind === 'empty-key') await fs.writeFile(keyFile,'  \r\n')
+    if (kind === 'multiline-key') await fs.writeFile(keyFile,'synthetic-sync-key\nother-line')
+    if (kind === 'oversize-key') await fs.writeFile(keyFile,'x'.repeat(4097))
     const entry = `
       import {prepareNativeCatalog,activateNativeCatalog} from ${JSON.stringify(entryUrl)};
-      const prepared = await prepareNativeCatalog(${JSON.stringify(bindingFor(profileDir))},${JSON.stringify({provider:'magpie',model:kind==='missing'?'absent':'new/nested-model'})},${JSON.stringify(profileDir)});
+      const prepared = await prepareNativeCatalog(${JSON.stringify(bindingFor(profileDir))},${JSON.stringify((kind==='ordinary-missing-key' ? {} : {provider:'magpie',model:kind==='missing'?'absent':'new/nested-model'}))},${JSON.stringify(profileDir)});
       const events = new Map();
       let config;
       activateNativeCatalog({registerFlag(){},registerCommand(){},on:(key,handler)=>events.set(key,handler),registerProvider(_id,value){if (${kind==='registration'}) throw Error('synthetic-sync-key'); config=value}},prepared);
       await events.get('session_start')({}, {model:{provider:'magpie',id:${JSON.stringify(kind==='wrong'?'different':'new/nested-model')}},modelRegistry:{getRegisteredProviderConfig:()=>${kind==='ignored'?'undefined':'config'}}});
-      console.log('unexpected startup');
+      await events.get('session_shutdown')();
     `
     const started = performance.now()
     const child = spawn(process.execPath,['--input-type=module','--eval',entry],{stdio:['ignore','pipe','pipe']})
@@ -126,12 +146,13 @@ for (const kind of ['missing','wrong','registration','ignored','unauthorized','m
     child.stdout.on('data',chunk => { stdout += chunk })
     child.stderr.on('data',chunk => { stderr += chunk })
     const [code] = await once(child,'close')
-    assert.equal(code,2)
+    const ordinary = kind === 'ordinary-missing-key'
+    const invalidKey = kind.endsWith('-key')
+    assert.equal(code,ordinary ? 0 : 2)
     assert.equal(stdout,'')
-    const reason = {missing:'model_missing',wrong:'model_mismatch',registration:'registration_failed',ignored:'registration_failed',timeout:'timeout','unknown-hook':'configuration_required'}[kind] ?? 'unavailable'
-    assert.equal(stderr,`windows_endpoint_pi_catalog: startup_${reason}\n`)
-    assert.equal(requests,kind === 'unknown-hook' ? 0 : 1)
-    if (kind === 'unknown-hook') await assert.rejects(fs.access(marker),{code:'ENOENT'})
+    const reason = {missing:'model_missing',wrong:'model_mismatch',registration:'registration_failed',ignored:'registration_failed',timeout:'timeout'}[kind] ?? (invalidKey ? 'configuration_required' : 'unavailable')
+    assert.equal(stderr,ordinary ? 'windows_endpoint_pi_catalog: configuration_required\n' : `windows_endpoint_pi_catalog: startup_${reason}\n`)
+    assert.equal(requests,invalidKey ? 0 : 1)
     if (kind === 'timeout') assert.ok(performance.now()-started < 5600)
   })
 }

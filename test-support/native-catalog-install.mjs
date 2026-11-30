@@ -23,7 +23,7 @@ export async function nativeCatalogInstall(t,{piPackage=null,extensions=[],confi
   await programDeploymentMain(['install','--root',root,'--source',pkg.directory,'--manifest-sha256',pkg.hash])
   const manager=await programDeployment(root)
   const settingsRaw='\uFEFF'+JSON.stringify({extensions,packages:[],defaultProvider:'approved',defaultModel:'selected',custom:{keep:true}},null,3)+'\n'
-  const modelsRaw='\uFEFF'+JSON.stringify({providers:{approved:{api:'openai-completions',baseUrl:'http://127.0.0.1:1/v1',apiKey:'$UNSET_NATIVE_REFERENCE',models:[{id:'selected',contextWindow:4096,maxTokens:512,reasoning:false,input:['text']}],modelOverrides:{selected:{maxTokens:333}}}}})
+  const modelsRaw='\uFEFF'+JSON.stringify({providers:{approved:{api:'openai-completions',baseUrl:'http://127.0.0.1:1/v1',models:[{id:'selected',contextWindow:4096,maxTokens:512,reasoning:false,input:['text']}],modelOverrides:{selected:{maxTokens:333}}}}})
   await fs.writeFile(path.join(f.config.piConfigDir,'settings.json'),settingsRaw)
   await fs.writeFile(path.join(f.config.piConfigDir,'models.json'),modelsRaw)
   return {...f,root,pkg,manager,configurationRaw,settingsRaw,modelsRaw}

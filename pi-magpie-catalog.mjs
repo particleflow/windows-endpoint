@@ -1,31 +1,7 @@
 import { lstat, open } from 'node:fs/promises'
 import path from 'node:path'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 
 const positive = n => Number.isSafeInteger(n) && n > 0
-const envName = value => typeof value === 'string' ? /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/.exec(value) : null
-function referenced(value, env) {
-  const m = envName(value), result = m && env[m[1] || m[2]]
-  if (typeof result !== 'string' || !result || /[\r\n]/.test(result)) throw Error('catalog_auth_reference_unavailable')
-  return result
-}
-
-// SDK export verified against Pi 1.4.0. This one-off reader does not instantiate
-// a credential store, write/refresh OAuth, execute a command or copy auth.json.
-export async function resolvePiCatalogAuth({ config, providerId, provider, env = process.env, loadSDK }) {
-  const sdk = loadSDK ? await loadSDK() : await import(pathToFileURL(createRequire(path.join(config.programs.piPackage, 'package.json')).resolve('@earendil-works/pi-coding-agent')).href)
-  if (typeof sdk.readStoredCredential !== 'function') throw Error('catalog_native_auth_reader_unavailable')
-  const credential = sdk.readStoredCredential(providerId, path.join(config.piConfigDir, 'auth.json'))
-  let key
-  if (credential) {
-    if (credential.type !== 'api_key' || typeof credential.key !== 'string' || !credential.key || credential.key.startsWith('!')) throw Error('catalog_auth_type_unsupported')
-    key = envName(credential.key) ? referenced(credential.key, env) : credential.key
-  } else key = referenced(provider.apiKey, env)
-  const headers = { Authorization: `Bearer ${key}` }
-  for (const [name, ref] of Object.entries(provider.headers ?? {})) headers[name] = referenced(ref, env)
-  return headers
-}
 
 // Missing metadata does not remove an active model from the Magpie catalog.
 // Only explicitly usable metadata is projected here. Pi supplies its native defaults.
@@ -53,76 +29,66 @@ export function projectMagpieCatalog(payload) {
   return { models, gaps }
 }
 
-const startupKeyHook = '!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"'
-async function readStartupFile(file, limit, signal) {
-  signal.throwIfAborted()
-  const stat = await lstat(file)
-  if (!stat.isFile() || stat.size > limit) throw Error('catalog_startup_file_invalid')
-  const handle = await open(file,'r')
+export async function readPiCatalogKey(profileDir, signal) {
   try {
-    const data = Buffer.alloc(limit+1)
-    const { bytesRead } = await handle.read(data)
     signal.throwIfAborted()
-    if (bytesRead > limit) throw Error('catalog_startup_file_invalid')
-    return data.toString('utf8',0,bytesRead)
-  } finally {
-    await handle.close()
-  }
-}
-
-export async function resolvePiStartupCatalogAuth({config:{piConfigDir},provider,signal}) {
-  if (provider.apiKey !== startupKeyHook) throw Error('catalog_startup_configuration_required')
-  try {
-    const key = (await readStartupFile(path.join(piConfigDir,'private','magpie.key'),4096,signal)).trim()
-    if (!key || /[\r\n]/.test(key)) throw Error()
-    return {Authorization:`Bearer ${key}`}
+    const file = path.join(profileDir,'private','magpie.key')
+    const stat = await lstat(file)
+    if (!stat.isFile() || stat.size > 4096) throw Error()
+    const handle = await open(file,'r')
+    try {
+      const data = Buffer.alloc(4097)
+      const { bytesRead } = await handle.read(data)
+      signal.throwIfAborted()
+      const key = data.toString('utf8',0,bytesRead).trim()
+      if (bytesRead > 4096 || !key || /[\r\n]/.test(key)) throw Error()
+      return key
+    } finally {
+      await handle.close()
+    }
   } catch {
-    throw Error('catalog_startup_auth_unavailable')
+    throw Error('catalog_startup_configuration_required')
   }
 }
 
-export async function discoverPiStartupCatalog({providerId,profileDir,provider,signal}, options = {}) {
+export async function discoverPiStartupCatalog({providerId,apiKey,provider,signal}, options = {}) {
   try {
     signal.throwIfAborted()
     const { discover } = magpieCatalogBinding(providerId,{
-      resolveAuth:resolvePiStartupCatalogAuth, ...options, limits:{bytes:1024*1024,rows:4096},
-    })({piConfigDir:profileDir})
+      ...options, apiKey, limits:{bytes:1024*1024,rows:4096},
+    })
     const models = await discover({provider,signal})
     return {models,gaps:discover.gaps}
-  } catch (error) {
-    if (error.message === 'catalog_startup_configuration_required') throw error
+  } catch {
     throw Error('catalog_startup_unavailable')
   }
 }
 
-export function magpieCatalogBinding(providerId, { fetchCatalog = fetch, resolveAuth = resolvePiCatalogAuth, limits = undefined } = {}) {
+export function magpieCatalogBinding(providerId, { apiKey, fetchCatalog = fetch, limits = undefined } = {}) {
   if (typeof providerId !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(providerId)) throw Error('catalog_provider_invalid')
-  return config => {
-    const discover = async ({ provider, signal }) => {
-      if (!provider || typeof provider.baseUrl !== 'string' || !['openai-completions', 'openai-responses', 'anthropic-messages'].includes(provider.api)) throw Error('catalog_provider_not_configured')
-      const url = new URL(provider.baseUrl)
-      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('catalog_url_invalid')
-      url.pathname = url.pathname.replace(/\/$/, '') + (url.pathname.replace(/\/$/, '').endsWith('/v1') ? '/models' : '/v1/models')
-      const effective = AbortSignal.any([signal, AbortSignal.timeout(15000)])
-      const headers = await resolveAuth({ config, providerId, provider, signal: effective })
+  const discover = async ({ provider, signal }) => {
+    if (!provider || typeof provider.baseUrl !== 'string' || !['openai-completions', 'openai-responses', 'anthropic-messages'].includes(provider.api)) throw Error('catalog_provider_not_configured')
+    const url = new URL(provider.baseUrl)
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('catalog_url_invalid')
+    url.pathname = url.pathname.replace(/\/$/, '') + (url.pathname.replace(/\/$/, '').endsWith('/v1') ? '/models' : '/v1/models')
+    const effective = AbortSignal.any([signal, AbortSignal.timeout(15000)])
+    effective.throwIfAborted()
+    const response = await fetchCatalog(url, { method: 'GET', headers:{Authorization:`Bearer ${apiKey}`}, signal: effective, redirect: 'error' })
+    if (response.status !== 200) { await response.body?.cancel(); throw Error('catalog_unavailable') }
+    const chunks = []
+    let bytes = 0
+    for await (const chunk of response.body) {
       effective.throwIfAborted()
-      const response = await fetchCatalog(url, { method: 'GET', headers, signal: effective, redirect: 'error' })
-      if (response.status !== 200) { await response.body?.cancel(); throw Error('catalog_unavailable') }
-      const chunks = []
-      let bytes = 0
-      for await (const chunk of response.body) {
-        effective.throwIfAborted()
-        bytes += chunk.byteLength
-        if (limits && bytes > limits.bytes) throw Error('catalog_response_too_large')
-        chunks.push(chunk)
-      }
-      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      if (limits && Array.isArray(payload?.data) && payload.data.length > limits.rows) throw Error('catalog_too_many_models')
-      const projection = projectMagpieCatalog(payload)
-      effective.throwIfAborted()
-      discover.gaps = projection.gaps
-      return projection.models
+      bytes += chunk.byteLength
+      if (limits && bytes > limits.bytes) throw Error('catalog_response_too_large')
+      chunks.push(chunk)
     }
-    return { providerId, discover }
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (limits && Array.isArray(payload?.data) && payload.data.length > limits.rows) throw Error('catalog_too_many_models')
+    const projection = projectMagpieCatalog(payload)
+    effective.throwIfAborted()
+    discover.gaps = projection.gaps
+    return projection.models
   }
+  return { discover }
 }

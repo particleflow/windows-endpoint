@@ -42,9 +42,10 @@ It publishes one NEW nonsecret loader in the original profile's native
 `extensions/windows-endpoint-magpie.js`. Official Pi auto-discovers this .js
 resource in its existing agent directory. The loader parses the existing
 `--provider` and `--model` arguments and awaits startup preparation with the
-bound provider, original profile and verified package entry. Startup accepts
-only the known private-key hook and reads its file without executing the command.
-The factory registers the catalog before Pi selects the CLI model.
+bound provider, original profile and verified package entry. Startup reads
+the selected profile's private key file for the catalog request. The factory
+registers the catalog and literal key in Pi's process before model selection.
+Pi uses the registered key for inference.
 `session_start` checks the registration and actual model for an explicit task,
 without a startup GET or registration. An explicit startup failure writes a
 fixed short code to stderr and exits with status 2. The five-second deadline

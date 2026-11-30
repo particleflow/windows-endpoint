@@ -12,7 +12,7 @@ export async function readNativeProvider(profile, providerId, signal) {
 }
 
 export function activateNativeExtension(pi, options) {
-  const { providerId, profileDir, intervalMs, provider, snapshot, model } = options
+  const { providerId, profileDir, intervalMs, provider, snapshot, model, apiKey } = options
   pi.registerFlag('magpie-native-provider', { type:'string', default:providerId, description:'Refresh this existing Magpie provider in the selected Pi profile, in memory only' })
   pi.registerFlag('magpie-native-interval-ms', { type:'string', default:String(intervalMs), description:'In-process catalog refresh interval in milliseconds' })
   let controller, requestController, timer, active, context, registration
@@ -48,18 +48,13 @@ export function activateNativeExtension(pi, options) {
     return active
   }
 
-  if (provider) {
-    const binding = magpieCatalogBinding(providerId, { resolveAuth:async ({ signal }) => {
-      const resolution = await context.modelRegistry.getProviderAuth(providerId)
-      signal.throwIfAborted()
-      if (!resolution?.auth?.apiKey) throw Error('catalog_auth_unavailable')
-      const headers = new Headers(resolution.auth.headers)
-      if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${resolution.auth.apiKey}`)
-      return headers
-    } })({piConfigDir:profileDir})
+  if (apiKey) {
+    const binding = magpieCatalogBinding(providerId,{apiKey})
     try {
       const registeredModels = definitions(provider)
       registration = {
+        // Pi's config-value parser uses these escapes for literal metacharacters.
+        apiKey:apiKey.replaceAll('$',() => '$$').replace(/^!/,() => '$!'),
         models:registeredModels,
         refreshModels:async refreshContext => {
           // Pi can request a local refresh as part of registering the provider.
@@ -100,7 +95,7 @@ export function activateNativeExtension(pi, options) {
     if (model && ctx.modelRegistry.getRegisteredProviderConfig(providerId)?.refreshModels !== registration?.refreshModels) options.stopStartup('registration_failed')
     if (model && (ctx.model?.provider !== providerId || ctx.model.id !== model)) options.stopStartup('model_mismatch')
     context = ctx
-    if (!provider) { report('configuration_required'); return }
+    if (!apiKey) { report('configuration_required'); return }
     controller = new AbortController()
     if (snapshot) state.refreshes++
     report(catalogFailure ? 'unavailable' : 'refreshed')

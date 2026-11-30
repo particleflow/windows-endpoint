@@ -154,7 +154,7 @@ lookback.
 The candidate manifest still records `positive_production_tls: unverified`;
 the packaging workflow does not perform that assertion.
 
-The current passing packaging run is
+The seventeenth packaging run was
 [46370005331](https://github.com/particleflow/windows-endpoint/actions/runs/46370005331),
 manually dispatched on branch `package/endpoint-20261129` (2026-11-30,
 14:56:48 to 15:16:10 Beijing time). It built endpoint commit
@@ -190,6 +190,35 @@ because the product has no download registration entry point.
 
 The candidate manifest still records `positive_production_tls: unverified`;
 the packaging workflow does not perform that assertion.
+
+The current passing packaging run is `46421879321`, the eighteenth run
+(2026-11-30, 20:46 to 20:56 Beijing time). All four jobs passed, and all eight
+package-smoke checks passed on the packaging machine. The run built endpoint
+source commit `e40b8c842587f97fe312f704c2a0d5b6c5113475` using producer source
+`6efead1657cf038f521f07e9590b70fdad78e882`. The packaging source commit carries
+the same tree as local `feat/pi-model-resolve` at `5c59103e`, which includes
+local commits `58a693ce`, `19d526b0` and `5c59103e`.
+
+Its candidate artifact is
+`windows-endpoint-review-e40b8c842587-win32-x64.zip` (23,192,083 bytes, 108
+entries, SHA-256
+`b04fe696a6f02c7b4d172685ee826a502af2c98d37b658be4286523d806e5a6c`), with
+`candidate.json` SHA-256
+`7f8ff63e99cd14042fc4bd9af9d1a8b2172ca5fa12ffda21568649eba24210ff`.
+`transfer/transferqueue.exe` has SHA-256
+`c64b1fad3a2bf943af0029a7a007b5312f710fd2796f6d0f90323f1616f5f7a8`, the same
+as in the seventeenth candidate.
+
+Compared with the seventeenth candidate, Pi fetches the live catalog and
+registers it in-process before resolving `--model`. An explicit task that
+selects a model outside that catalog emits the fixed `startup_model_missing`
+code on stderr and exits with status 2. The startup catalog stage has a
+five-second limit. At startup the extension reads the private key file and
+registers its literal value with Pi in-process. Authentication proceeds without
+executing a shell command. The
+endpoint removed the unused task-private Pi model directory path.
+
+The candidate manifest still records `positive_production_tls: unverified`.
 
 The candidate artifact
 `windows-endpoint-review-6d5f904b110ef35a3c8a623c20f2e7e69b4545ec` contains

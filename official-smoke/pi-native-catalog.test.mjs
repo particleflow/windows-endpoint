@@ -30,22 +30,35 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   })
   const profile=path.join(root,'profile'), work=path.join(root,'work'), sessions=path.join(root,'sessions')
   for (const p of [profile,work,sessions]) await fs.mkdir(p)
+  const authBytes = 'synthetic-native-key'
   let generation=1, offline=false, hold=false, requests=0, inference=0, held=0, cancelled=0
   const row=id => ({id,context_window:8192,context_length:8192,max_output_tokens:1024,reasoning:true,modalities:{input:['text']}})
   server=http.createServer((req,res) => {
-    if(req.method!=='GET'||req.url!=='/v1/models'){inference++;res.writeHead(400).end();return}
+    if(req.headers.authorization!==`Bearer ${authBytes}`){res.writeHead(401).end();return}
+    if(req.method==='POST' && req.url==='/v1/chat/completions'){
+      inference++
+      req.resume()
+      req.on('end',()=>{
+        res.writeHead(200,{'content-type':'text/event-stream'})
+        const chunk={id:'fixture-completion',object:'chat.completion.chunk',created:1,model:'learned-1'}
+        for(const choice of [{delta:{role:'assistant',content:'fixture reply'},finish_reason:null},{delta:{},finish_reason:'stop'}]){
+          res.write('data: '+JSON.stringify({...chunk,choices:[{index:0,...choice}]})+'\n\n')
+        }
+        res.end('data: [DONE]\n\n')
+      })
+      return
+    }
+    if(req.method!=='GET'||req.url!=='/v1/models'){res.writeHead(400).end();return}
     requests++
-    if(req.headers.authorization!=='Bearer synthetic-native-key'){res.writeHead(401).end();return}
     if(hold){held++;res.on('close',()=>{if(!res.writableEnded)cancelled++});return}
     if(offline){res.writeHead(503).end();return}
     res.setHeader('content-type','application/json')
     res.end(JSON.stringify({data:[row('selected'),row('learned-'+generation),{...row('incomplete'),max_output_tokens:undefined}]}))
   })
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
-  const config={providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://${server.address().address}:${server.address().port}/v1`,apiKey:'!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"',models:[{id:'selected',name:'User selected',reasoning:false,input:['text'],contextWindow:4096,maxTokens:512,cost:{input:2,output:3,cacheRead:0,cacheWrite:0}}],modelOverrides:{selected:{maxTokens:333}}}}}
+  const config={providers:{'fixture-provider':{api:'openai-completions',baseUrl:`http://${server.address().address}:${server.address().port}/v1`,apiKey:'!exit 3',models:[{id:'selected',name:'User selected',reasoning:false,input:['text'],contextWindow:4096,maxTokens:512,cost:{input:2,output:3,cacheRead:0,cacheWrite:0}}],modelOverrides:{selected:{maxTokens:333}}}}}
   const modelBytes=JSON.stringify(config,null,3)+'\n'
   const keyFile = path.join(profile,'private','magpie.key')
-  const authBytes = 'synthetic-native-key'
   await fs.mkdir(path.dirname(keyFile))
   await fs.mkdir(path.join(profile,'extensions'))
   await fs.writeFile(path.join(profile,'extensions',nativeCatalogReferenceName),renderNativeCatalogReference({schema:1,mode:'pi-in-process',providerId:'fixture-provider',profileDir:profile,resource,intervalMs:1000}))
@@ -57,7 +70,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
     const env={HOME:root,PATH:process.env.PATH,PI_CODING_AGENT_DIR:profile}
     for(const key of ['SystemRoot','WINDIR','COMSPEC','TEMP','TMP','APPDATA','LOCALAPPDATA'])if(process.env[key])env[key]=process.env[key]
     const child=spawn(process.execPath,[path.join(piPackage,'dist/bundle/cli.js'),'--mode','rpc','--provider','fixture-provider','--model','learned-1','--session-dir',sessions,'--session-id',randomUUID(),'--no-mcp','--no-skills','--no-prompt-templates','--no-context-files'],{cwd:work,env,stdio:['pipe','pipe','pipe']})
-    const pending=new Map(), notifications=[];let buffer='',stderr='',serial=0
+    const pending=new Map(), notifications=[], turns=[];let buffer='',stderr='',serial=0
     const done=new Promise(resolve=>child.on('exit',(code,signal)=>resolve({code,signal})))
     child.stderr.on('data',data=>{stderr+=data})
     child.stdout.on('data',data=>{
@@ -65,6 +78,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
       for(const line of lines){let v;try{v=JSON.parse(line)}catch{continue}
         if(v.type==='response'&&pending.has(v.id)){pending.get(v.id)(v);pending.delete(v.id)}
         if(v.type==='extension_ui_request'&&v.method==='notify')notifications.push(v)
+        if(v.type==='agent_end')turns.push(v)
       }
     })
     const send=async(type,extra={})=>{
@@ -74,7 +88,7 @@ test('official Pi 1.4 native catalog changes in the same process without profile
       let timeout
       try{return await Promise.race([response,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('RPC deadline; '+stderr.slice(0,600))),20000)})])}finally{clearTimeout(timeout)}
     }
-    const p={child,done,send,notifications,stderr:()=>stderr};children.push(p);return p
+    const p={child,done,send,notifications,turns,stderr:()=>stderr};children.push(p);return p
   }
   async function waitFor(read,predicate) {
     const end=Date.now()+12000
@@ -111,6 +125,13 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   await waitFor(async()=>cancelled,n=>n>beforeCancel)
   assert.equal(first.child.exitCode,null)
   const alive=await first.send('get_state');assert.equal(alive.data.sessionId,session);assert.equal(alive.data.model.id,'learned-1');assert.equal(alive.data.messageCount,0)
+  const prompt = await first.send('prompt',{message:'Reply with fixture reply.'})
+  assert.equal(prompt.success,true)
+  const turn = await waitFor(()=>first.turns.at(-1),Boolean)
+  const answer = turn.messages.findLast(message=>message.role==='assistant')
+  assert.equal(answer?.stopReason,'stop')
+  assert.ok(answer.content.some(part=>part.type==='text' && part.text==='fixture reply'))
+  assert.equal(inference,1)
   const nextHeld=held
   await waitFor(async()=>held,n=>n>nextHeld)
   const beforeShutdownCancel=cancelled
@@ -130,6 +151,6 @@ test('official Pi 1.4 native catalog changes in the same process without profile
   // a read can create its generic empty store even without context.persist.
   // Require exact empty bytes, not a false claim that the file never exists.
   assert.equal(await fs.readFile(path.join(profile,'models-store.json'),'utf8'),'{}')
-  assert.equal(inference,0)
+  assert.equal(inference,1)
   process.stdout.write(JSON.stringify({officialPi:'1.4.0',sameProcessRefresh:true,sameSession:true,modelUnchanged:true,modelsJsonUnchanged:true,authUnchanged:true,networkFailureRetains:true,restartOfflineFails:true,shutdownCancels:true,inferenceRequests:inference})+'\n')
 })

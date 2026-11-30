@@ -65,7 +65,7 @@ const end=Date.now()+10000;while(Date.now()<end){try{await fs.access(p.audit);re
   const observer=path.join(f.base,'existing-user-extension.mjs')
   await fs.writeFile(observer,`import * as fs from 'node:fs/promises';import {setTimeout as delay} from 'node:timers/promises';export default function(pi){pi.registerCommand('fixture-selected-observe',{handler:async(_args,ctx)=>{const deadline=Date.now()+10000;while(!ctx.modelRegistry.getAll().some(m=>m.provider==='approved'&&m.id==='upstream-added')){if(Date.now()>deadline)throw Error('fixture native discovery deadline');await delay(25)}await fs.writeFile(${JSON.stringify(paths.audit)},JSON.stringify({pid:process.pid,session:ctx.sessionManager.getSessionId(),provider:ctx.model.provider,model:ctx.model.id,models:ctx.modelRegistry.getAll().filter(m=>m.provider==='approved').map(m=>({id:m.id,maxTokens:m.maxTokens,reasoning:m.reasoning}))}));while(true){try{await fs.access(${JSON.stringify(paths.release)});break}catch{await delay(25)}}}})}\n`)
   f.settingsRaw='\uFEFF'+JSON.stringify({extensions:[observer],packages:[],defaultProvider:'approved',defaultModel:'selected',custom:{keep:true}},null,3)+'\n'
-  const document=JSON.parse(f.modelsRaw.replace(/^\uFEFF/,''));document.providers.approved.baseUrl=`http://${server.address().address}:${server.address().port}/v1`;document.providers.approved.apiKey='!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"'
+  const document=JSON.parse(f.modelsRaw.replace(/^\uFEFF/,''));document.providers.approved.baseUrl=`http://${server.address().address}:${server.address().port}/v1`
   f.modelsRaw='\uFEFF'+JSON.stringify(document)
   const authRaw='{}', keyFile=path.join(f.config.piConfigDir,'private','magpie.key')
   await fs.mkdir(path.dirname(keyFile))

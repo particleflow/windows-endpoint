@@ -2,7 +2,7 @@
 import { writeSync } from 'node:fs'
 import path from 'node:path'
 import { activateNativeExtension, readNativeProvider } from './pi-magpie-native-extension.mjs'
-import { discoverPiStartupCatalog } from './pi-magpie-catalog.mjs'
+import { discoverPiStartupCatalog, readPiCatalogKey } from './pi-magpie-catalog.mjs'
 
 function stopStartup(reason) {
   try { writeSync(2,`windows_endpoint_pi_catalog: startup_${reason}\n`) }
@@ -26,27 +26,28 @@ export async function prepareNativeCatalog(binding, selection, profileDir = proc
   const expires = new Promise((_,reject) => {
     timer = setTimeout(() => { controller.abort(); reject(Error()) },5000)
   })
-  let provider, snapshot
+  let provider, snapshot, apiKey
   try {
     snapshot = await Promise.race([expires,(async () => {
       provider = await readNativeProvider(profileDir,binding.providerId,controller.signal)
-      return discoverPiStartupCatalog({providerId:binding.providerId,profileDir,provider,signal:controller.signal})
+      apiKey = await readPiCatalogKey(profileDir,controller.signal)
+      return discoverPiStartupCatalog({providerId:binding.providerId,apiKey,provider,signal:controller.signal})
     })()])
     if (performance.now() >= deadline) throw Error()
-  } catch (error) {
+  } catch {
     if (explicit) {
       if (controller.signal.aborted || performance.now() >= deadline) stopStartup('timeout')
-      if (!provider || error.message === 'catalog_startup_configuration_required') stopStartup('configuration_required')
+      if (!apiKey) stopStartup('configuration_required')
       stopStartup('unavailable')
     }
   } finally {
     clearTimeout(timer)
   }
   if (explicit && !snapshot.models.some(item => item.id === model)) stopStartup('model_missing')
-  return {binding:{...binding,intervalMs},provider,snapshot,model}
+  return {binding:{...binding,intervalMs},provider,snapshot,model,apiKey}
 }
 
-export function activateNativeCatalog(pi, {binding,provider,snapshot,model}) {
+export function activateNativeCatalog(pi, {binding,provider,snapshot,model,apiKey}) {
   let previous
   const onState = state => {
     if (state.result === previous) return
@@ -56,5 +57,5 @@ export function activateNativeCatalog(pi, {binding,provider,snapshot,model}) {
     process.stderr.write(`windows_endpoint_pi_catalog: ${state.result}\n`)
   }
   activateNativeExtension(pi,{providerId:binding.providerId,profileDir:binding.profileDir,intervalMs:binding.intervalMs,
-    provider,snapshot,model,stopStartup,onState})
+    provider,snapshot,model,apiKey,stopStartup,onState})
 }

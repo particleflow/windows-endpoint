@@ -58,10 +58,11 @@ the 15-second timeout. In-flight file reads cannot be cancelled by the startup
 deadline. An explicit task exits immediately on timeout. For ordinary startup,
 the process continues and an in-flight file read may finish in the background.
 
-Startup accepts only the `!cat "${PI_CODING_AGENT_DIR}/private/magpie.key"` hook
-and reads the selected profile's `private/magpie.key` directly without running
-the command. An unsupported hook causes `startup_configuration_required` for
-an explicit task. The Pi model runtime handles later refresh authentication.
+Startup reads the selected profile's `private/magpie.key`. The extension uses
+the key for catalog requests and registers its literal value in memory for Pi
+inference. The provider's `models.json` API key is independent of this extension.
+A missing or invalid private key causes `startup_configuration_required` for
+an explicit task. Ordinary startup continues.
 
 Existing configured models win over discoveries, and modelOverrides remain Pi's
 topmost config layer. Complete discovered capabilities use the existing strict
@@ -105,7 +106,7 @@ The fixture starts a deterministic loopback directory endpoint and the real CLI
 in RPC mode. Actual get_available_models calls read snapshots only. After the
 endpoint's generation changes, the in-process timer makes new IDs appear under
 the same PID and session ID; selected model, user override and messageCount=0
-remain unchanged. It verifies startup with the synthetic private key hook,
+remain unchanged. It verifies startup with the synthetic private key file,
 missing metadata deferral, live-process cancellation before exit, EOF shutdown
 cancellation, no further requests after shutdown, network-failure retention,
 and explicit offline restart failing with status 2. Original models.json
