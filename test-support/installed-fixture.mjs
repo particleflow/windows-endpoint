@@ -16,15 +16,14 @@ export async function nativeInstalledFixture(t) {
   const p = programPaths(config)
   for (const directory of ['sourceRoot', 'herdrConfigRoot', 'herdrStateRoot', 'piConfigDir'].map(k => config[k])) await fs.mkdir(directory, { recursive: true })
   const write = async (file, text) => { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text) }
-  for (const file of [p.node, p.herdr, p.pi, p.connector, p.git, path.join(p.gitRoot, 'cmd/git.exe'), path.join(p.piBin, 'pi.cmd')]) await write(file, 'INERT SYNTHETIC PROGRAM; NEVER EXECUTE')
-  await write(path.join(p.piBin, 'pi'), `# INERT SYNTHETIC LAUNCHER; NEVER EXECUTE\n# $basedir/${path.relative(p.piBin, p.pi).split(path.sep).join('/')}\n`)
-  await write(path.join(config.programs.piPackage, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.2.0' }))
+  for (const file of [p.node, p.herdr, p.pi, p.connector, p.git, path.join(p.gitRoot, 'cmd/git.exe'), ...['pi', 'pi.cmd', 'pi.ps1'].map(name => path.join(p.piBin, name))]) await write(file, 'INERT SYNTHETIC PROGRAM; NEVER EXECUTE')
+  await write(path.join(config.programs.piPackage, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.4.0' }))
   await write(path.join(config.programs.connectorPackage, 'package.json'), JSON.stringify({ name: '@memohai/runtime', version: '0.22.0' }))
   await write(path.join(path.dirname(p.connector), 'endpoint-host-api.mjs'), 'INERT ENDPOINT BUILD ENTRY; NEVER EXECUTE')
   await write(config.connector.enrollmentFile, 'SYNTHETIC UNREAD ENROLLMENT')
   await write(path.join(config.herdrConfigRoot, 'config.toml'), '# SYNTHETIC CONFIG TO PRESERVE\n')
   await write(path.join(config.piConfigDir, 'auth.json'), 'SYNTHETIC UNREAD PI CONFIG')
-  const versions = { node: '24.14.0', herdr: '0.9.5', pi: '1.2.0' }, calls = []
+  const versions = { node: '24.14.0', herdr: '0.9.5', pi: '1.4.0' }, calls = []
   function run(file, args, env) {
     calls.push({ file, args, env })
     if (file === p.herdr) return args[0] === '--version' ? `herdr ${versions.herdr}` : '--session server status'

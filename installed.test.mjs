@@ -156,7 +156,7 @@ test('native connection selection never imports an existing Herdr task or rewrit
 test('references inspect existing programs without a bundle, credential copy or user version manifest', async t => {
   const f = await nativeInstalledFixture(t), before = await fs.readFile(path.join(f.config.piConfigDir, 'auth.json'))
   const inspected = await inspectInstalled(f.config, f.run)
-  assert.equal(inspected.versions.herdr, '0.9.5'); assert.equal(inspected.versions.pi, '1.2.0')
+  assert.equal(inspected.versions.herdr, '0.9.5'); assert.equal(inspected.versions.pi, '1.4.0')
   assert.equal(f.config.bundleRoot, undefined); assert.equal(f.config.manifestSha256, undefined)
   assert.deepEqual(await fs.readFile(path.join(f.config.piConfigDir, 'auth.json')), before)
   assert.equal(f.calls.length, 9)
@@ -185,11 +185,11 @@ test('configure host root preserves existing installation references and rejects
 })
 test('official compatible version changes are redetected on a fresh check without editing an approval list', async t => {
   const f = await nativeInstalledFixture(t), first = await inspectInstalled(f.config, f.run)
-  f.versions.herdr = '0.9.6'; f.versions.pi = '1.3.0'
+  f.versions.herdr = '0.9.6'; f.versions.pi = '1.5.0'
   await f.write(f.p.herdr, 'UPDATED INERT OFFICIAL PROGRAM FIXTURE')
-  await f.write(path.join(f.config.programs.piPackage, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.3.0' }))
+  await f.write(path.join(f.config.programs.piPackage, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0' }))
   const next = await inspectInstalled(f.config, f.run)
-  assert.equal(next.versions.herdr, '0.9.6'); assert.equal(next.versions.pi, '1.3.0')
+  assert.equal(next.versions.herdr, '0.9.6'); assert.equal(next.versions.pi, '1.5.0')
 })
 test('unsafe or missing references fail before any program is invoked', async t => {
   const f = await nativeInstalledFixture(t)
@@ -208,25 +208,37 @@ test('foreign package and existing historical session reject before version prob
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'existing_herdr_session_requires_handoff' })
   assert.equal(f.calls.length, 0); assert.equal(await fs.readFile(session, 'utf8'), original)
   await fs.rm(session)
-  await f.write(path.join(f.config.programs.piPackage, 'package.json'), '{"name":"different-program","version":"1.2.0"}')
+  await f.write(path.join(f.config.programs.piPackage, 'package.json'), '{"name":"different-program","version":"1.4.0"}')
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'installation_package_mismatch' })
   assert.equal(f.calls.length, 0)
 })
 test('necessary CLI flags, launcher resolution and minimum version are checked', async t => {
   const f = await nativeInstalledFixture(t)
   await assert.rejects(inspectInstalled(f.config, (file, args, env) => args.includes('--help') && file === f.p.node ? '--mode' : f.run(file, args, env)), { code: 'installation_pi_protocol_missing' })
-  await assert.rejects(inspectInstalled(f.config, (file, args, env) => file === f.p.git ? 'different-pi\n1.2.0' : f.run(file, args, env)), { code: 'installation_pi_resolution_mismatch' })
+  await assert.rejects(inspectInstalled(f.config, (file, args, env) => file === f.p.git ? 'different-pi\n1.4.0' : f.run(file, args, env)), { code: 'installation_pi_resolution_mismatch' })
   f.versions.node = '22.0.0'
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'installation_version_too_old' })
 })
 
-test('a launcher for another Pi package and a sibling Node cannot silently override selected programs', async t => {
-  const f = await nativeInstalledFixture(t), launcher = path.join(f.p.piBin, 'pi')
-  const original = await fs.readFile(launcher)
-  await f.write(launcher, '# $basedir/different-package/cli.js')
-  await assert.rejects(inspectInstalled(f.config, f.run), { code: 'installation_pi_launcher_mismatch' })
+for (const name of ['pi', 'pi.cmd', 'pi.ps1']) test(`official Pi launcher directory requires ${name}`, async t => {
+  const f = await nativeInstalledFixture(t)
+  await fs.unlink(path.join(f.p.piBin, name))
+  await assert.rejects(inspectInstalled(f.config, f.run), { code: 'ENOENT' })
   assert.equal(f.calls.length, 0)
-  await fs.writeFile(launcher, original)
+})
+test('Pi launcher must report the selected package version', async t => {
+  const f = await nativeInstalledFixture(t)
+  await assert.rejects(inspectInstalled(f.config, (file, args, env) => file === f.p.git ? `${path.join(f.p.piBin, 'pi')}
+1.5.0` : f.run(file, args, env)), { code: 'installation_pi_resolution_mismatch' })
+})
+test('Pi releases below 1.4.0 are rejected', async t => {
+  const f = await nativeInstalledFixture(t)
+  f.versions.pi = '1.3.0'
+  await f.write(path.join(f.config.programs.piPackage, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: f.versions.pi }))
+  await assert.rejects(inspectInstalled(f.config, f.run), { code: 'installation_version_too_old' })
+})
+test('a sibling Node cannot silently override the selected program', async t => {
+  const f = await nativeInstalledFixture(t)
   await f.write(path.join(f.p.piBin, 'node.exe'), 'INERT OTHER NODE')
   await assert.rejects(inspectInstalled(f.config, f.run), { code: 'installation_node_resolution_mismatch' })
   assert.equal(f.calls.length, 0)

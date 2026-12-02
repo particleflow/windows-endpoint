@@ -191,7 +191,7 @@ because the product has no download registration entry point.
 The candidate manifest still records `positive_production_tls: unverified`;
 the packaging workflow does not perform that assertion.
 
-The current passing packaging run is `46421879321`, the eighteenth run
+The eighteenth packaging run was `46421879321`
 (2026-11-30, 20:46 to 20:56 Beijing time). All four jobs passed, and all eight
 package-smoke checks passed on the packaging machine. The run built endpoint
 source commit `e40b8c842587f97fe312f704c2a0d5b6c5113475` using producer source
@@ -213,10 +213,38 @@ Compared with the seventeenth candidate, Pi fetches the live catalog and
 registers it in-process before resolving `--model`. An explicit task that
 selects a model outside that catalog emits the fixed `startup_model_missing`
 code on stderr and exits with status 2. The startup catalog stage has a
-five-second limit. At startup the extension reads the private key file and
-registers its literal value with Pi in-process. Authentication proceeds without
-executing a shell command. The
-endpoint removed the unused task-private Pi model directory path.
+five-second limit. The endpoint removed the unused task-private Pi model
+directory path.
+
+The candidate manifest still records `positive_production_tls: unverified`.
+
+The current passing packaging run is `46435589936`, the nineteenth run
+(2026-11-30, 22:08 to 22:15 Beijing time). All four jobs passed, and all eight
+package-smoke checks passed on the packaging machine. The run built endpoint
+source commit `756e28375cd40e55229be20d181d0f25c3ec1ee4` using producer source
+`6efead1657cf038f521f07e9590b70fdad78e882`. The packaging source commit carries
+the same tree as local `feat/pi-model-resolve` at `4ed73df7`. The local commits
+since the eighteenth package are `3d093d46` (packaging documentation),
+`e7f4da4a` and `4ed73df7`.
+
+Its candidate artifact is
+`windows-endpoint-review-756e28375cd4-win32-x64.zip` (23,191,262 bytes, 108
+entries, SHA-256
+`d454d0a7896ed0d07b6f36e2273b274a6d558d19baeb2b1e1400c2576c02c796`), with
+`candidate.json` SHA-256
+`a6c8b71e1ca7406a76943987d70b56f88d04c77df688865bae24e8efb5d51ae7`.
+`transfer/transferqueue.exe` has SHA-256
+`c64b1fad3a2bf943af0029a7a007b5312f710fd2796f6d0f90323f1616f5f7a8`, the same
+as in the eighteenth candidate.
+
+In the eighteenth candidate, Pi's inference authentication depended on a shell
+hook that failed when Pi selected the System32 WSL Bash launcher. In the
+nineteenth candidate, the extension reads the private key file at startup and
+passes its literal value to Pi in-process through `registerProvider`, so
+inference authentication requires no shell command. The extension removes the
+hook-form check and the old stored-credential resolver. The packaging smoke
+test supplies a deliberately failing hook and verifies that catalog and
+inference requests use the key from the private file.
 
 The candidate manifest still records `positive_production_tls: unverified`.
 

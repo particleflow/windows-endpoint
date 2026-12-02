@@ -91,7 +91,7 @@ jobs:
       - name: Verify unchanged official Pi 1.4 native catalog and selected deployment
         shell: pwsh
         env:
-          PI_NATIVE_FIXTURE_PACKAGE: ${{ runner.temp }}/endpoint official Unicode 空格/node_modules/pi-native-catalog-fixture
+          PI_NATIVE_FIXTURE_PACKAGE: ${{ runner.temp }}/endpoint official Unicode 空格/node_modules/@earendil-works/pi-coding-agent
         run: |
           & '${{ runner.temp }}/endpoint official Unicode 空格/node/node.exe' --test --test-timeout=60000 ./official-smoke/pi-native-catalog.test.mjs ./official-smoke/pi-native-product-entry.test.mjs ./official-smoke/pi-native-selected-deploy.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Official Pi native catalog integration failed' }

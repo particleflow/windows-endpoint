@@ -1,3 +1,4 @@
+import { inspectInstalled } from './installed.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs/promises'
@@ -7,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { configure, digest, launchPlan, main, transferLocations, validateConfig, validateTransferConfiguration, validateDirectory } from './endpoint.mjs'
+import { configure, digest, launchPlan, programPaths, main, transferLocations, validateConfig, validateTransferConfiguration, validateDirectory } from './endpoint.mjs'
 import { ForegroundHost } from './host.mjs'
 import { nativeInstalledFixture } from './test-support/installed-fixture.mjs'
 import { stageCandidate, verifyCandidate } from './candidate.mjs'
@@ -45,6 +46,26 @@ async function aliasDrive(t, base) {
   }
   return null
 }
+
+test('official Pi launcher resolves the selected release across installation layouts', async t => {
+  const f = await nativeInstalledFixture(t)
+  const pkg = path.join(f.config.piConfigDir, 'install/releases/1.4.0/node_modules/@earendil-works/pi-coding-agent')
+  const bin = path.join(f.config.piConfigDir, 'bin')
+  await fs.mkdir(path.dirname(pkg), { recursive: true })
+  await fs.rename(f.config.programs.piPackage, pkg)
+  await fs.rename(f.config.programs.piBin, bin)
+  Object.assign(f.config.programs, { piPackage: pkg, piBin: bin })
+  Object.assign(f.p, programPaths(f.config))
+  assert.equal((await inspectInstalled(f.config, f.run)).versions.pi, '1.4.0')
+  await t.test('package on a different drive letter', { skip: process.platform !== 'win32' }, async t => {
+    const drive = await aliasDrive(t, f.config.piConfigDir)
+    if (!drive) return t.skip('no free drive letter for a subst alias')
+    f.config.programs.piPackage = path.join(`${drive}/`, path.relative(f.config.piConfigDir, pkg))
+    Object.assign(f.p, programPaths(f.config))
+    assert.notEqual(path.parse(f.p.pi).root, path.parse(f.p.piBin).root)
+    assert.equal((await inspectInstalled(f.config, f.run)).versions.pi, '1.4.0')
+  })
+})
 
 test('a directory spelled through a drive alias is accepted', async t => {
   if (process.platform !== 'win32') return t.skip('Windows drive aliases only')

@@ -106,14 +106,12 @@ export async function inspectPrograms(config, run = probe, resolvedHerdr = false
   demand(pi.name === '@earendil-works/pi-coding-agent' && connector.name === '@memohai/runtime', 'installation_package_mismatch')
   const launcher = path.join(p.piBin, 'pi')
   await regular(launcher)
-  const relativeEntry = path.relative(p.piBin, p.pi).split(path.sep).join('/')
-  demand(!path.isAbsolute(relativeEntry) && (await fs.readFile(launcher, 'utf8')).includes(`$basedir/${relativeEntry}`), 'installation_pi_launcher_mismatch')
   for (const name of ['node', 'node.exe']) {
     const sibling = path.join(p.piBin, name)
     try { await fs.lstat(sibling); demand(same(sibling, p.node), 'installation_node_resolution_mismatch') }
     catch (error) { if (error.code !== 'ENOENT') throw error }
   }
-  for (const file of [p.node, p.pi, p.connector, p.git, path.join(p.gitRoot, 'cmd/git.exe'), path.join(p.piBin, 'pi.cmd')]) await regular(file)
+  for (const file of [p.node, p.pi, p.connector, p.git, path.join(p.gitRoot, 'cmd/git.exe'), path.join(p.piBin, 'pi.cmd'), path.join(p.piBin, 'pi.ps1')]) await regular(file)
   const env = managedEnvironment(config)
   const call = (file, args) => run(file, args, env)
   const versions = { node: (await call(p.node, ['--version'])).replace(/^v/, ''), herdr: await inspectHerdr(p.herdr, env, run), pi: await call(p.node, [p.pi, '--version']) }
